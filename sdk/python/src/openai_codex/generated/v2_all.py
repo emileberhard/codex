@@ -7500,7 +7500,8 @@ class ThreadCompactStartIfIdleRequest(BaseModel):
     )
     id: RequestId
     method: Annotated[
-        Literal["thread/compact/startIfIdle"], Field(title="Thread/compact/startIfIdleRequestMethod")
+        Literal["thread/compact/startIfIdle"],
+        Field(title="Thread/compact/startIfIdleRequestMethod"),
     ]
     params: ThreadCompactStartIfIdleParams
 

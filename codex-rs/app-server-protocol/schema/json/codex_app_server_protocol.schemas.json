@@ -22441,6 +22441,7 @@
         "type": "object"
       },
       "ThreadCompactStartIfIdleParams": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
         "properties": {
           "expectedPreviousTurnId": {
             "type": "string"
@@ -22457,6 +22458,7 @@
         "type": "object"
       },
       "ThreadCompactStartIfIdleResponse": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "ThreadCompactStartIfIdleResponse",
         "type": "object"
       },

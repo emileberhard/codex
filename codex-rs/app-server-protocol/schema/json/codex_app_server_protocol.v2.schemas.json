@@ -2404,6 +2404,30 @@
             },
             "method": {
               "enum": [
+                "thread/compact/startIfIdle"
+              ],
+              "title": "Thread/compact/startIfIdleRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ThreadCompactStartIfIdleParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Thread/compact/startIfIdleRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/RequestId"
+            },
+            "method": {
+              "enum": [
                 "thread/shellCommand"
               ],
               "title": "Thread/shellCommandRequestMethod",
@@ -20131,6 +20155,7 @@
       "type": "object"
     },
     "ThreadCompactStartIfIdleParams": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
         "expectedPreviousTurnId": {
           "type": "string"
@@ -20147,6 +20172,7 @@
       "type": "object"
     },
     "ThreadCompactStartIfIdleResponse": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
       "title": "ThreadCompactStartIfIdleResponse",
       "type": "object"
     },
