@@ -327,4 +327,6 @@ Codex supports running connected app-server and exec-server on different operati
 
 # RemoteCoder integration
 
+Guarded native compaction waits outside the Core submission loop until the previous task's idle lifecycle and pending-work handoff finish. Core owns that task-specific fence and atomically rechecks the previous identity and idle reservation; queue and goal starts must remain able to use the submission loop during the wait.
+
 This public Apache-2.0 fork is `emileberhard/codex`; `origin/main` carries the reviewed RemoteCoder patch lineage, and `upstream` is `openai/codex`. RemoteCoder owns runtime packaging, installation and the exact deployed source pin in `docs/codex/compatibility.json`. Follow its shared-codex-upgrade skill before changing an installed runtime. Keep operator configuration and acceptance receipts outside public source. `REMOTECODER_MODIFICATIONS.md` records modified upstream files; keep per-file modification notices and runtime LICENSE/NOTICE packaging intact.

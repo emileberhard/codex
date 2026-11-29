@@ -298,6 +298,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/core/src/session/step_activation_tests.rs`
 - `codex-rs/core/src/session/step_settings.rs`
 - `codex-rs/core/src/session/submission.rs`
+- `codex-rs/core/src/realtime_conversation/transcript_tail.rs`
 - `codex-rs/core/src/session/tests.rs`
 - `codex-rs/core/src/session/tests/guardian_tests.rs`
 - `codex-rs/core/src/session/thread_settings.rs`
@@ -308,6 +309,8 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/core/src/session/turn_suspension.rs`
 - `codex-rs/core/src/session/world_state.rs`
 - `codex-rs/core/src/shell_snapshot_tests.rs`
+- `codex-rs/core/src/state/session.rs`
+- `codex-rs/core/src/state/turn.rs`
 - `codex-rs/core/src/tasks/mod.rs`
 - `codex-rs/core/src/tasks/mod_tests.rs`
 - `codex-rs/core/src/thread_manager.rs`

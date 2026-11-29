@@ -699,6 +699,13 @@ async fn guarded_compaction_preserves_active_turn_and_checks_previous_identity()
                 ]),
             },
         ],
+        vec![StreamingSseChunk {
+            gate: None,
+            body: responses::sse(vec![
+                responses::ev_assistant_message("summary", "summary"),
+                responses::ev_completed("summary"),
+            ]),
+        }],
     ])
     .await;
     let codex_home = TempDir::new()?;
@@ -764,6 +771,18 @@ async fn guarded_compaction_preserves_active_turn_and_checks_previous_identity()
         (completed.turn.id, completed.turn.status),
         (turn.id.clone(), TurnStatus::Completed)
     );
+    let request = mcp
+        .send_request(
+            "thread/compact/startIfIdle",
+            Some(json!({"threadId": thread_id, "expectedPreviousTurnId": turn.id})),
+        )
+        .await?;
+    let _: ThreadCompactStartResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
+    let started = wait_for_context_compaction_started(&mut mcp).await?;
+    let completed = wait_for_context_compaction_completed(&mut mcp).await?;
+    assert_eq!(started.turn_id, completed.turn_id);
+    wait_for_turn_completed(&mut mcp, &started.turn_id).await?;
     server.shutdown().await;
     Ok(())
 }

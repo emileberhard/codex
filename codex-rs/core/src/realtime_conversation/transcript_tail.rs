@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Saves terminal speech in model and client history before realtime closure, without inference.
 
 use crate::session::new_submission_id;
@@ -49,7 +50,11 @@ pub(super) async fn record(session: &Session, text: String) -> std::io::Result<(
             .persist_rollout_items(&[RolloutItem::EventMsg(started)])
             .await;
         session
-            .record_started_turn(&turn.sub_id, /*attribution*/ None)
+            .record_started_turn(
+                &turn.sub_id,
+                /*attribution*/ None,
+                /*idle_handoff*/ None,
+            )
             .await;
     }
     let item = session.response_item_from_user_input(content.clone());

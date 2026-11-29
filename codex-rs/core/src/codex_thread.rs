@@ -61,6 +61,7 @@ use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnEnvironmentSelections;
 use codex_protocol::protocol::W3cTraceContext;
+use codex_protocol::turn_input::NotSubmittedReason;
 use codex_protocol::turn_input::RecoverTurnRequest;
 use codex_protocol::turn_input::StartIfIdleSubmission;
 use codex_protocol::turn_input::SteerSubmission;
@@ -583,6 +584,15 @@ impl CodexThread {
         &self,
         expected_previous_turn_id: String,
     ) -> CodexResult<TurnInputSubmission> {
+        if !self
+            .session
+            .wait_for_compaction_handoff(&expected_previous_turn_id)
+            .await
+        {
+            return Ok(TurnInputSubmission::NotSubmitted {
+                reason: NotSubmittedReason::NotIdle,
+            });
+        }
         self.submit_turn_input_with_mode(
             TurnInputRequest::user_input(Vec::new()),
             TurnInputMode::CompactIfIdle {

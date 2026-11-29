@@ -98,7 +98,11 @@ pub(super) async fn update(
         .as_ref()
         .is_none_or(|active_turn| active_turn.task.is_none())
     {
-        session.state.lock().await.last_started_turn_id = None;
+        let mut state = session.state.lock().await;
+        state.last_started_turn_id = None;
+        if let Some(handoff) = state.last_started_turn_handoff.take() {
+            handoff.cancel();
+        }
     }
     Ok(commit.snapshot)
 }

@@ -642,12 +642,23 @@ async fn start_if_idle(
                 reason: NotSubmittedReason::NotIdle,
             });
         }
-        if let Some(expected) = expected_previous_turn_id
-            && session.state.lock().await.last_started_turn_id.as_ref() != Some(&expected)
-        {
-            return Ok(TurnInputSubmission::NotSubmitted {
-                reason: NotSubmittedReason::Superseded,
-            });
+        if let Some(expected) = expected_previous_turn_id {
+            let state = session.state.lock().await;
+            if state.last_started_turn_id.as_ref() != Some(&expected) {
+                return Ok(TurnInputSubmission::NotSubmitted {
+                    reason: NotSubmittedReason::Superseded,
+                });
+            }
+            if kind == TurnStartKind::Compact
+                && state
+                    .last_started_turn_handoff
+                    .as_ref()
+                    .is_some_and(|handoff| !handoff.is_cancelled())
+            {
+                return Ok(TurnInputSubmission::NotSubmitted {
+                    reason: NotSubmittedReason::NotIdle,
+                });
+            }
         }
         let active_turn = active_turn.get_or_insert_with(ActiveTurn::default);
         Arc::clone(&active_turn.turn_state)
@@ -946,14 +957,48 @@ async fn steer(
 }
 
 impl Session {
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "observe the previous identity and active task atomically"
+    )]
+    pub(crate) async fn wait_for_compaction_handoff(
+        &self,
+        expected_previous_turn_id: &str,
+    ) -> bool {
+        let handoff = {
+            let active = self.active_turn.lock().await;
+            let state = self.state.lock().await;
+            if active.as_ref().is_some_and(|turn| turn.task.is_some())
+                || state.last_started_turn_id.as_deref() != Some(expected_previous_turn_id)
+            {
+                None
+            } else {
+                state.last_started_turn_handoff.clone()
+            }
+        };
+        match handoff {
+            Some(handoff) => {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(/*secs*/ 10),
+                    handoff.cancelled(),
+                )
+                .await
+                .is_ok()
+            }
+            None => true,
+        }
+    }
+
     /// Called under the active-turn lock when registering a task (or a realtime transcript turn).
     pub(crate) async fn record_started_turn(
         &self,
         turn_id: &str,
         attribution: Option<codex_history::TurnAttribution>,
+        idle_handoff: Option<tokio_util::sync::CancellationToken>,
     ) {
         let mut state = self.state.lock().await;
         state.last_started_turn_id = Some(turn_id.to_owned());
+        state.last_started_turn_handoff = idle_handoff;
         if let Some(attribution) = attribution {
             state.turn_attribution = Some(attribution);
         }

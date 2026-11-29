@@ -350,9 +350,11 @@ impl Session {
         let turn = active.get_or_insert_with(ActiveTurn::default);
         debug_assert!(turn.task.is_none());
         // Record lineage only when the task starts: settings changes can invalidate a reservation.
+        let idle_handoff = CancellationToken::new();
         self.record_started_turn(
             &turn_context.sub_id,
             (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
+            Some(idle_handoff.clone()),
         )
         .await;
         let agent_execution_guard = self.services.agent_control.admit_turn(
@@ -433,6 +435,7 @@ impl Session {
             kind: task_kind,
             task,
             cancellation_token,
+            idle_handoff,
             turn_context: Arc::clone(&turn_context),
             _agent_execution_guard: agent_execution_guard,
             _diagnostics_guard: ACTIVE_TURNS.track(),
@@ -619,10 +622,12 @@ impl Session {
     pub async fn abort_all_tasks(self: &Arc<Self>, reason: TurnAbortReason) {
         let mut aborted_turn = false;
         let mut active_turn_to_clear = None;
+        let mut idle_handoff = None;
         if let Some(mut active_turn) = self.take_active_turn(&reason).await {
             let task = active_turn.task.take();
             aborted_turn = task.is_some();
             if let Some(task) = task {
+                idle_handoff = Some(task.idle_handoff.clone());
                 self.handle_task_abort(
                     task,
                     reason.clone(),
@@ -643,6 +648,9 @@ impl Session {
         }
         if reason == TurnAbortReason::Interrupted && aborted_turn {
             self.maybe_start_turn_for_pending_work().await;
+        }
+        if let Some(idle_handoff) = idle_handoff {
+            idle_handoff.cancel();
         }
     }
 
@@ -685,6 +693,7 @@ impl Session {
         error: Option<ErrorEvent>,
     ) {
         let task = active_turn.task.take();
+        let idle_handoff = task.as_ref().map(|task| task.idle_handoff.clone());
         if let Some(task) = task {
             self.handle_task_abort(task, reason.clone(), &active_turn.turn_state, error)
                 .await;
@@ -695,6 +704,9 @@ impl Session {
 
         if reason == TurnAbortReason::Interrupted {
             self.maybe_start_turn_for_pending_work().await;
+        }
+        if let Some(idle_handoff) = idle_handoff {
+            idle_handoff.cancel();
         }
     }
 
@@ -731,16 +743,17 @@ impl Session {
 
         let finishing = CancellationToken::new();
         let finish_recording = finishing.clone().drop_guard();
-        let turn_state = {
+        let finishing_turn = {
             let mut active = self.active_turn.lock().await;
             active.as_mut().and_then(|active_turn| {
                 let task = active_turn.task.take()?;
+                let idle_handoff = task.idle_handoff.clone();
                 task.handle.detach();
                 active_turn.finishing = Some(finishing);
-                Some(Arc::clone(&active_turn.turn_state))
+                Some((Arc::clone(&active_turn.turn_state), idle_handoff))
             })
         };
-        let Some(turn_state) = turn_state else {
+        let Some((turn_state, idle_handoff)) = finishing_turn else {
             return;
         };
         let pending_input = self
@@ -967,6 +980,7 @@ impl Session {
         if cleared_active_turn {
             self.maybe_start_turn_for_pending_work().await;
         }
+        idle_handoff.cancel();
     }
 
     async fn take_active_turn(&self, reason: &TurnAbortReason) -> Option<ActiveTurn> {

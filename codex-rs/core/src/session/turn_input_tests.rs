@@ -5,6 +5,7 @@ use crate::session::step_settings::StepSettingsUpdate;
 use crate::session::tests::attach_thread_persistence;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::make_session_and_context_with_rx;
+use crate::session::tests::make_thread_for_session;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::tasks::SessionTask;
@@ -111,6 +112,161 @@ async fn submit_steer_only(
     )
     .await
     .expect("steer-only submission should be valid")
+}
+
+#[test_case(false; "idle handoff")]
+#[test_case(true; "queued work wins")]
+#[tokio::test]
+async fn guarded_compaction_waits_for_idle_contributors(start_next: bool) {
+    struct GatedTask(tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>);
+    impl SessionTask for GatedTask {
+        fn kind(&self) -> TaskKind {
+            TaskKind::Regular
+        }
+        fn span_name(&self) -> &'static str {
+            "session_task.gated_compaction_test"
+        }
+        async fn run(
+            self: Arc<Self>,
+            _session: Arc<Session>,
+            _ctx: Arc<TurnContext>,
+            _input: Vec<TurnInput>,
+            _cancellation_token: CancellationToken,
+        ) -> SessionTaskResult {
+            let gate = self.0.lock().await.take().expect("one task run");
+            gate.await.expect("task gate remains open");
+            Ok(None)
+        }
+    }
+    struct GatedIdle {
+        started: async_channel::Sender<()>,
+        release: async_channel::Receiver<()>,
+        thread: std::sync::OnceLock<std::sync::Weak<crate::CodexThread>>,
+        called: std::sync::atomic::AtomicBool,
+        start_next: bool,
+    }
+    impl codex_extension_api::ThreadLifecycleContributor<crate::config::Config> for GatedIdle {
+        fn on_thread_idle<'a>(
+            &'a self,
+            _input: codex_extension_api::ThreadIdleInput<'a>,
+        ) -> codex_extension_api::ExtensionFuture<'a, ()> {
+            Box::pin(async move {
+                if self.called.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                self.started.send(()).await.expect("idle receiver open");
+                self.release.recv().await.expect("idle gate open");
+                if self.start_next {
+                    let thread = self
+                        .thread
+                        .get()
+                        .expect("thread set")
+                        .upgrade()
+                        .expect("thread live");
+                    let input = TurnInputRequest::user_input(vec![UserInput::Text {
+                        text: "queued".to_string(),
+                        text_elements: Vec::new(),
+                    }]);
+                    assert!(matches!(
+                        thread.start_turn_if_idle(input).await,
+                        Ok(codex_protocol::turn_input::StartIfIdleSubmission::Started { .. })
+                    ));
+                }
+            })
+        }
+    }
+
+    let (mut session, turn, events) = make_session_and_context_with_rx().await;
+    attach_thread_persistence(Arc::get_mut(&mut session).expect("unique session")).await;
+    let (started_tx, started_rx) = async_channel::bounded(/*cap*/ 1);
+    let (release_tx, release_rx) = async_channel::bounded(/*cap*/ 1);
+    let contributor = Arc::new(GatedIdle {
+        started: started_tx,
+        release: release_rx,
+        thread: std::sync::OnceLock::new(),
+        called: std::sync::atomic::AtomicBool::new(false),
+        start_next,
+    });
+    let mut extensions =
+        codex_extension_api::ExtensionRegistryBuilder::<crate::config::Config>::new();
+    extensions.thread_lifecycle_contributor(contributor.clone());
+    Arc::get_mut(&mut session)
+        .expect("unique session")
+        .services
+        .extensions = Arc::new(extensions.build());
+    let (thread, submissions) = make_thread_for_session(
+        Arc::clone(&session),
+        &turn,
+        events.clone(),
+        SessionSource::Exec,
+    )
+    .await;
+    let thread = Arc::new(thread);
+    assert!(contributor.thread.set(Arc::downgrade(&thread)).is_ok());
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+    session
+        .spawn_task(
+            Arc::clone(&turn),
+            Vec::new(),
+            GatedTask(tokio::sync::Mutex::new(Some(finish_rx))),
+        )
+        .await
+        .expect("start turn");
+    finish_tx.send(()).expect("task running");
+    loop {
+        let event = events.recv().await.expect("events open");
+        if matches!(event.msg, EventMsg::TurnComplete(ref completed) if completed.turn_id == turn.sub_id)
+        {
+            break;
+        }
+    }
+    started_rx.recv().await.expect("idle lifecycle started");
+    let compact = thread.compact_if_idle(turn.sub_id.clone());
+    tokio::pin!(compact);
+    assert!(futures::poll!(compact.as_mut()).is_pending());
+    assert!(submissions.try_recv().is_err());
+    release_tx.send(()).await.expect("idle lifecycle released");
+    let driver = async {
+        for index in 0..if start_next { 2 } else { 1 } {
+            let submission = submissions.recv().await.expect("submission loop open");
+            let codex_protocol::protocol::Op::TurnInput {
+                request,
+                mode,
+                reply,
+            } = submission.op
+            else {
+                panic!("expected turn input");
+            };
+            if start_next && index == 0 {
+                assert!(matches!(&mode, TurnInputMode::StartIfIdle));
+            } else {
+                assert!(matches!(&mode, TurnInputMode::CompactIfIdle { .. }));
+            }
+            let request = WithTurnExtensionData {
+                request: *request,
+                turn_extension_init: submission.turn_extension_init,
+            };
+            let result = handle(&session, request, mode, submission.id).await;
+            assert!(reply.send(result).is_ok());
+        }
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 10), async {
+        tokio::join!(compact, driver)
+    })
+    .await
+    .expect("guarded submission and idle handoff finish");
+    let result = result.expect("guarded submission returned");
+    if start_next {
+        assert!(matches!(
+            result,
+            TurnInputSubmission::NotSubmitted {
+                reason: NotSubmittedReason::NotIdle | NotSubmittedReason::Superseded
+            }
+        ));
+    } else {
+        assert!(matches!(result, TurnInputSubmission::Started { .. }));
+    }
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]

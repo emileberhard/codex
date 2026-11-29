@@ -314,8 +314,9 @@ Codex home must support compressed rollout files, including shared histories.
 `thread/compact/startIfIdle` requires `threadId` and `expectedPreviousTurnId`.
 It starts the normal standalone compaction only if the thread is idle and the
 most recently started turn exactly matches that ID. A conflicting active or
-pending turn, or a newer turn, returns JSON-RPC error `-32600` with
-`data.reason` set to `compactionConflict`. A successful response is empty;
+pending turn, a newer turn, or an idle handoff that has not completed within
+10 seconds returns JSON-RPC error `-32600` with `data.reason` set to
+`compactionConflict`. A successful response is empty;
 the usual compaction and turn notifications follow. The existing
 `thread/compact/start` retains its manual replacement behavior. Older servers
 reject the distinct guarded method instead of silently ignoring the guard.

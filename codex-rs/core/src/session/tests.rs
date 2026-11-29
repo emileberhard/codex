@@ -6408,11 +6408,19 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
     };
 
     session
-        .record_started_turn(&turn_context.sub_id, Some(turn_context.attribution()))
+        .record_started_turn(
+            &turn_context.sub_id,
+            Some(turn_context.attribution()),
+            /*idle_handoff*/ None,
+        )
         .await;
     let compact_context = session.new_default_turn().await;
     session
-        .record_started_turn(&compact_context.sub_id, /*attribution*/ None)
+        .record_started_turn(
+            &compact_context.sub_id,
+            /*attribution*/ None,
+            /*idle_handoff*/ None,
+        )
         .await;
     assert_eq!(
         session.state.lock().await.turn_attribution,
@@ -6420,7 +6428,11 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
     );
 
     session
-        .record_started_turn(&turn_context.sub_id, Some(turn_context.attribution()))
+        .record_started_turn(
+            &turn_context.sub_id,
+            Some(turn_context.attribution()),
+            /*idle_handoff*/ None,
+        )
         .await;
     let input_goal_ids =
         crate::context::UserGoalUpdate::message_ids(session.clone_history().await.raw_items());
