@@ -882,6 +882,43 @@ impl ThreadRequestProcessor {
             .map(|response| Some(response.into()))
     }
 
+    pub(crate) async fn thread_compact_start_if_idle(
+        &self,
+        params: ThreadCompactStartIfIdleParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
+        ensure_direct_input_allowed(thread.as_ref()).await?;
+        self.config_manager
+            .check_thread_model_provider(thread.config().await.as_ref())
+            .await
+            .map_err(|error| config_load_error(&error))?;
+        match thread
+            .compact_if_idle(params.expected_previous_turn_id)
+            .await
+            .map_err(|error| internal_error(format!("failed to start compaction: {error}")))?
+        {
+            TurnInputSubmission::Started { .. } => {
+                Ok(Some(ThreadCompactStartIfIdleResponse {}.into()))
+            }
+            TurnInputSubmission::NotSubmitted {
+                reason: NotSubmittedReason::ServerDraining,
+            } => Err(crate::error_code::server_draining_error()),
+            TurnInputSubmission::NotSubmitted {
+                reason:
+                    NotSubmittedReason::NotIdle
+                    | NotSubmittedReason::PendingTriggerTurn
+                    | NotSubmittedReason::Superseded,
+            } => {
+                let mut error = invalid_request("thread changed or is not idle".to_string());
+                error.data = Some(serde_json::json!({ "reason": "compactionConflict" }));
+                Err(error)
+            }
+            result => Err(internal_error(format!(
+                "unexpected compaction result: {result:?}"
+            ))),
+        }
+    }
+
     pub(crate) async fn thread_background_terminals_clean(
         &self,
         request_id: &ConnectionRequestId,

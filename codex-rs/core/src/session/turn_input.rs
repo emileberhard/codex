@@ -29,6 +29,7 @@ use crate::context::GuardianSenderMessages;
 use crate::state::ActiveTurn;
 use crate::state::AdditionalContextFormat;
 use crate::state::TurnState;
+use crate::tasks::CompactTask;
 use crate::tasks::RegularTask;
 use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
@@ -76,12 +77,13 @@ enum TurnStartKind {
     User,
     Automatic,
     Recovery,
+    Compact,
 }
 
 impl TurnStartKind {
     fn permits_mode(self, mode: ModeKind) -> bool {
         match self {
-            Self::User | Self::Recovery => true,
+            Self::User | Self::Recovery | Self::Compact => true,
             Self::Automatic => mode != ModeKind::Plan,
         }
     }
@@ -174,7 +176,7 @@ impl PreparedTurnInputSettings {
             cyber_access_program,
         };
         let turn_context = match kind {
-            TurnStartKind::User | TurnStartKind::Recovery => Some(
+            TurnStartKind::User | TurnStartKind::Recovery | TurnStartKind::Compact => Some(
                 session
                     .new_turn_with_sub_id(submission_id.clone(), updates, options)
                     .await?,
@@ -319,6 +321,19 @@ pub(super) async fn handle(
                 request,
                 submission_id,
                 TurnStartKind::Recovery,
+                Some(expected_previous_turn_id),
+                acceptance.as_ref(),
+            )
+            .await
+        }
+        TurnInputMode::CompactIfIdle {
+            expected_previous_turn_id,
+        } => {
+            start_if_idle(
+                session,
+                request,
+                submission_id,
+                TurnStartKind::Compact,
                 Some(expected_previous_turn_id),
                 acceptance.as_ref(),
             )
@@ -646,6 +661,24 @@ async fn start_if_idle(
         });
     }
 
+    if kind == TurnStartKind::Compact {
+        session.clear_connector_selection().await;
+        let turn_context = session
+            .new_turn_with_default_settings(submission_id.clone(), Default::default())
+            .await;
+        if let Err(error) = session
+            .start_task(Arc::clone(&turn_context), Vec::new(), CompactTask)
+            .await
+        {
+            session.clear_reserved_idle_turn(&turn_state).await;
+            return Err(error);
+        }
+        return Ok(TurnInputSubmission::Started {
+            turn_id: submission_id,
+            root_turn_id: turn_context.root_turn_id(),
+        });
+    }
+
     if let Err(error) = session.reconcile_mailbox_before_consumption().await {
         session.clear_reserved_idle_turn(&turn_state).await;
         return Err(error);
@@ -734,7 +767,7 @@ async fn start_if_idle(
                 .await,
             );
         }
-        TurnStartKind::Automatic | TurnStartKind::Recovery => {
+        TurnStartKind::Automatic | TurnStartKind::Recovery | TurnStartKind::Compact => {
             // Empty automatic user input resumes sampling without a new message.
             if !matches!(&input, SubmittedTurnInput::UserInput { .. }) {
                 session

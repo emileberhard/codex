@@ -20130,6 +20130,26 @@
       "title": "ThreadClosedNotification",
       "type": "object"
     },
+    "ThreadCompactStartIfIdleParams": {
+      "properties": {
+        "expectedPreviousTurnId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedPreviousTurnId",
+        "threadId"
+      ],
+      "title": "ThreadCompactStartIfIdleParams",
+      "type": "object"
+    },
+    "ThreadCompactStartIfIdleResponse": {
+      "title": "ThreadCompactStartIfIdleResponse",
+      "type": "object"
+    },
     "ThreadCompactStartParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {

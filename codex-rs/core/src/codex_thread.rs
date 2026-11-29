@@ -579,6 +579,19 @@ impl CodexThread {
         }
     }
 
+    pub async fn compact_if_idle(
+        &self,
+        expected_previous_turn_id: String,
+    ) -> CodexResult<TurnInputSubmission> {
+        self.submit_turn_input_with_mode(
+            TurnInputRequest::user_input(Vec::new()),
+            TurnInputMode::CompactIfIdle {
+                expected_previous_turn_id,
+            },
+        )
+        .await
+    }
+
     /// Starts a new internal continuation turn when idle, including in Plan mode.
     /// Rejects if a newer task has started, even if it has already finished.
     /// The input must be a response item; it is never treated as user authorization.

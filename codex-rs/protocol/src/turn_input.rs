@@ -204,9 +204,16 @@ pub enum TurnInputMode {
     StartIfIdle,
     /// Start an internal continuation when idle.
     /// Reject if another task has started since the expected previous turn.
-    ContinueIfIdle { expected_previous_turn_id: String },
+    ContinueIfIdle {
+        expected_previous_turn_id: String,
+    },
+    CompactIfIdle {
+        expected_previous_turn_id: String,
+    },
     /// Steer only if this exact turn is active.
-    Steer { expected_turn_id: String },
+    Steer {
+        expected_turn_id: String,
+    },
 }
 
 /// Requested cyber treatment for an OpenAI model turn.

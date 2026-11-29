@@ -86,6 +86,8 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server-protocol/schema/json/v2/ItemCompletedNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ItemStartedNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ReviewStartResponse.json`
+- `codex-rs/app-server-protocol/schema/json/v2/ThreadCompactStartIfIdleParams.json`
+- `codex-rs/app-server-protocol/schema/json/v2/ThreadCompactStartIfIdleResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadForkResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadItemsListResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadListResponse.json`
@@ -106,6 +108,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst.license`
 - `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst`
 - `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst.license`
+- `codex-rs/app-server-protocol/schema/typescript/ClientRequest.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/DaemonToolContext.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/InputAcceptanceFact.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ItemCompletedNotification.ts`
@@ -115,6 +118,8 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server-protocol/schema/typescript/v2/ServerDiagnosticsFileDescriptorLimits.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ServerDiagnosticsProcess.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ServerDiagnosticsResourceLimit.ts`
+- `codex-rs/app-server-protocol/schema/typescript/v2/ThreadCompactStartIfIdleParams.ts`
+- `codex-rs/app-server-protocol/schema/typescript/v2/ThreadCompactStartIfIdleResponse.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ThreadExtra.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ThreadInputAcceptance.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem.ts`
@@ -193,6 +198,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server/src/user_verification_test_support.rs`
 - `codex-rs/app-server/tests/common/test_app_server.rs`
 - `codex-rs/app-server/tests/nofile_startup.rs`
+- `codex-rs/app-server/tests/suite/v2/compaction.rs`
 - `codex-rs/app-server/tests/suite/v2/connection_handling_websocket.rs`
 - `codex-rs/app-server/tests/suite/v2/connection_handling_websocket_compression_tests.rs`
 - `codex-rs/app-server/tests/suite/v2/connection_handling_websocket_unix.rs`

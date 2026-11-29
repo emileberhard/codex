@@ -114,6 +114,94 @@ async fn submit_steer_only(
 }
 
 #[tokio::test]
+async fn guarded_compaction_starts_when_previous_turn_is_idle() {
+    let (session, _turn_context, rx) = make_session_and_context_with_rx().await;
+    session.state.lock().await.last_started_turn_id = Some("previous".to_string());
+    let result = handle(
+        &session,
+        TurnInputRequest::user_input(Vec::new()),
+        TurnInputMode::CompactIfIdle {
+            expected_previous_turn_id: "previous".to_string(),
+        },
+        "compact".to_string(),
+    )
+    .await
+    .expect("guarded compaction should start");
+    assert_eq!(
+        result,
+        TurnInputSubmission::Started {
+            turn_id: "compact".to_string(),
+            root_turn_id: "compact".to_string()
+        }
+    );
+    let event = rx.recv().await.expect("turn start event");
+    assert!(matches!(event.msg, EventMsg::TurnStarted(started) if started.turn_id == "compact"));
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+}
+
+#[tokio::test]
+async fn guarded_compaction_rejects_stale_and_active_turns_without_replacing_them() {
+    let (session, turn_context) = make_session_and_context().await;
+    let session = Arc::new(session);
+    session.state.lock().await.last_started_turn_id = Some("previous".to_string());
+    let stale = handle(
+        &session,
+        TurnInputRequest::user_input(Vec::new()),
+        TurnInputMode::CompactIfIdle {
+            expected_previous_turn_id: "older".to_string(),
+        },
+        "compact".to_string(),
+    )
+    .await
+    .expect("stale guard is a refusal");
+    assert_eq!(
+        stale,
+        TurnInputSubmission::NotSubmitted {
+            reason: NotSubmittedReason::Superseded
+        }
+    );
+    let turn_context = Arc::new(turn_context);
+    session
+        .spawn_task(
+            Arc::clone(&turn_context),
+            Vec::new(),
+            NeverEndingTask {
+                kind: TaskKind::Regular,
+                listen_to_cancellation_token: true,
+            },
+        )
+        .await
+        .expect("start active turn");
+    let active_id = turn_context.sub_id.clone();
+    let active = handle(
+        &session,
+        TurnInputRequest::user_input(Vec::new()),
+        TurnInputMode::CompactIfIdle {
+            expected_previous_turn_id: active_id.clone(),
+        },
+        "compact".to_string(),
+    )
+    .await
+    .expect("active guard is a refusal");
+    assert_eq!(
+        active,
+        TurnInputSubmission::NotSubmitted {
+            reason: NotSubmittedReason::NotIdle
+        }
+    );
+    let guard = session.active_turn.lock().await;
+    assert_eq!(
+        guard
+            .as_ref()
+            .and_then(|turn| turn.task.as_ref())
+            .map(|task| task.turn_context.sub_id.as_str()),
+        Some(active_id.as_str())
+    );
+    drop(guard);
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+}
+
+#[tokio::test]
 #[expect(
     clippy::await_holding_invalid_type,
     reason = "simulate an in-flight realtime append while checking input admission"

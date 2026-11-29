@@ -667,6 +667,30 @@
             },
             "method": {
               "enum": [
+                "thread/compact/startIfIdle"
+              ],
+              "title": "Thread/compact/startIfIdleRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/v2/ThreadCompactStartIfIdleParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Thread/compact/startIfIdleRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/v2/RequestId"
+            },
+            "method": {
+              "enum": [
                 "thread/shellCommand"
               ],
               "title": "Thread/shellCommandRequestMethod",
@@ -22414,6 +22438,26 @@
           "threadId"
         ],
         "title": "ThreadClosedNotification",
+        "type": "object"
+      },
+      "ThreadCompactStartIfIdleParams": {
+        "properties": {
+          "expectedPreviousTurnId": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedPreviousTurnId",
+          "threadId"
+        ],
+        "title": "ThreadCompactStartIfIdleParams",
+        "type": "object"
+      },
+      "ThreadCompactStartIfIdleResponse": {
+        "title": "ThreadCompactStartIfIdleResponse",
         "type": "object"
       },
       "ThreadCompactStartParams": {

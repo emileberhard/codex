@@ -514,6 +514,8 @@ export type { ThreadAttachmentRemoveParams } from "./ThreadAttachmentRemoveParam
 export type { ThreadAttachmentRemoveResponse } from "./ThreadAttachmentRemoveResponse";
 export type { ThreadAttachmentUpdatedNotification } from "./ThreadAttachmentUpdatedNotification";
 export type { ThreadClosedNotification } from "./ThreadClosedNotification";
+export type { ThreadCompactStartIfIdleParams } from "./ThreadCompactStartIfIdleParams";
+export type { ThreadCompactStartIfIdleResponse } from "./ThreadCompactStartIfIdleResponse";
 export type { ThreadCompactStartParams } from "./ThreadCompactStartParams";
 export type { ThreadCompactStartResponse } from "./ThreadCompactStartResponse";
 export type { ThreadDeleteParams } from "./ThreadDeleteParams";

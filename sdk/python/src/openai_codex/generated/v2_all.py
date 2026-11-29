@@ -5344,6 +5344,20 @@ class ThreadClosedNotification(BaseModel):
     thread_id: Annotated[str, Field(alias="threadId")]
 
 
+class ThreadCompactStartIfIdleParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    expected_previous_turn_id: Annotated[str, Field(alias="expectedPreviousTurnId")]
+    thread_id: Annotated[str, Field(alias="threadId")]
+
+
+class ThreadCompactStartIfIdleResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+
+
 class ThreadCompactStartParams(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -7478,6 +7492,17 @@ class ThreadCompactStartRequest(BaseModel):
         Literal["thread/compact/start"], Field(title="Thread/compact/startRequestMethod")
     ]
     params: ThreadCompactStartParams
+
+
+class ThreadCompactStartIfIdleRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    id: RequestId
+    method: Annotated[
+        Literal["thread/compact/startIfIdle"], Field(title="Thread/compact/startIfIdleRequestMethod")
+    ]
+    params: ThreadCompactStartIfIdleParams
 
 
 class ThreadShellCommandRequest(BaseModel):
@@ -13513,6 +13538,7 @@ class ClientRequest(
         | ThreadSectionMoveRequest
         | ThreadUnarchiveRequest
         | ThreadCompactStartRequest
+        | ThreadCompactStartIfIdleRequest
         | ThreadShellCommandRequest
         | ThreadApproveGuardianDeniedActionRequest
         | ThreadRevertRequest
@@ -13622,6 +13648,7 @@ class ClientRequest(
         | ThreadSectionMoveRequest
         | ThreadUnarchiveRequest
         | ThreadCompactStartRequest
+        | ThreadCompactStartIfIdleRequest
         | ThreadShellCommandRequest
         | ThreadApproveGuardianDeniedActionRequest
         | ThreadRevertRequest

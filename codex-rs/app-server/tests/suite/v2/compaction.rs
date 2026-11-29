@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! End-to-end compaction flow tests.
 //!
 //! Phases:
@@ -38,11 +39,14 @@ use codex_features::Feature;
 use codex_utils_absolute_path::test_support::PathExt;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
+use core_test_support::streaming_sse::StreamingSseChunk;
+use core_test_support::streaming_sse::start_streaming_sse_server;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::BTreeMap;
 use tempfile::TempDir;
 use test_case::test_case;
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 use wiremock::ResponseTemplate;
 
@@ -667,6 +671,100 @@ async fn thread_compact_start_rejects_unknown_thread_id() -> Result<()> {
     assert_eq!(error.error.code, INVALID_REQUEST_ERROR_CODE);
     assert!(error.error.message.contains("thread not found"));
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn guarded_compaction_preserves_active_turn_and_checks_previous_identity() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let (release, gate) = oneshot::channel();
+    let (server, _completions) = start_streaming_sse_server(vec![
+        vec![StreamingSseChunk {
+            gate: None,
+            body: responses::sse(vec![
+                responses::ev_assistant_message("first", "first"),
+                responses::ev_completed("first"),
+            ]),
+        }],
+        vec![
+            StreamingSseChunk {
+                gate: None,
+                body: responses::sse(vec![responses::ev_response_created("second")]),
+            },
+            StreamingSseChunk {
+                gate: Some(gate),
+                body: responses::sse(vec![
+                    responses::ev_assistant_message("second", "second"),
+                    responses::ev_completed("second"),
+                ]),
+            },
+        ],
+    ])
+    .await;
+    let codex_home = TempDir::new()?;
+    compaction_config(server.uri(), 1_000_000).write(codex_home.path())?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+    let thread_id = start_thread(&mut mcp).await?;
+    let first = send_turn_and_wait(&mut mcp, &thread_id, "first").await?;
+    let stale = mcp
+        .send_request(
+            "thread/compact/startIfIdle",
+            Some(json!({"threadId": thread_id, "expectedPreviousTurnId": "stale"})),
+        )
+        .await?;
+    let error = mcp
+        .read_stream_until_error_message(RequestId::Integer(stale))
+        .await?;
+    assert_eq!(
+        (error.error.code, error.error.data),
+        (
+            INVALID_REQUEST_ERROR_CODE,
+            Some(json!({"reason": "compactionConflict"}))
+        )
+    );
+
+    let request = mcp
+        .send_turn_start_request(TurnStartParams {
+            thread_id: thread_id.clone(),
+            input: vec![V2UserInput::Text {
+                text: "second".to_string(),
+                text_elements: Vec::new(),
+            }],
+            ..Default::default()
+        })
+        .await?;
+    let TurnStartResponse { turn } = mcp.read_response(request).await?;
+    timeout(DEFAULT_READ_TIMEOUT, server.wait_for_request_count(2)).await?;
+    let active = mcp
+        .send_request(
+            "thread/compact/startIfIdle",
+            Some(json!({"threadId": thread_id, "expectedPreviousTurnId": first})),
+        )
+        .await?;
+    let error = mcp
+        .read_stream_until_error_message(RequestId::Integer(active))
+        .await?;
+    assert_eq!(
+        (error.error.code, error.error.data),
+        (
+            INVALID_REQUEST_ERROR_CODE,
+            Some(json!({"reason": "compactionConflict"}))
+        )
+    );
+    release.send(()).expect("active turn remains connected");
+    let completed: TurnCompletedNotification = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_notification("turn/completed"),
+    )
+    .await??;
+    assert_eq!(
+        (completed.turn.id, completed.turn.status),
+        (turn.id.clone(), TurnStatus::Completed)
+    );
+    server.shutdown().await;
     Ok(())
 }
 
