@@ -150,6 +150,7 @@ async fn viewed_image_survives_file_overwrite_and_paginated_history_reload() -> 
             cursor: None,
             limit: Some(100),
             sort_direction: None,
+            defer_output: None,
         })
         .await?;
     let items: ThreadItemsListResponse =
@@ -177,7 +178,7 @@ async fn viewed_image_survives_file_overwrite_and_paginated_history_reload() -> 
         turns
             .data
             .into_iter()
-            .flat_map(|turn| turn.items)
+            .flat_map(|turn| turn.turn.items)
             .find(|item| item.id() == "view-image"),
         Some(viewed)
     );

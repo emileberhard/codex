@@ -20,9 +20,30 @@ pub type CodeModeSessionResultFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 pub type CodeModeSessionProviderFuture<'a> =
     CodeModeSessionResultFuture<'a, Arc<dyn CodeModeSession>>;
-pub type ToolInvocationFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<JsonValue, String>> + Send + 'a>>;
+pub type ToolInvocationFuture<'a> = CodeModeSessionResultFuture<'a, CodeModeToolResult>;
 pub type NotificationFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+/// A nested call's JSON value and how the runtime should treat it when printed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CodeModeToolResult {
+    Json(JsonValue),
+    McpCallToolResult(JsonValue),
+}
+
+impl CodeModeToolResult {
+    /// Returns the full script-visible value without its format tag.
+    pub fn into_json(self) -> JsonValue {
+        match self {
+            Self::Json(value) | Self::McpCallToolResult(value) => value,
+        }
+    }
+}
+
+impl From<JsonValue> for CodeModeToolResult {
+    fn from(value: JsonValue) -> Self {
+        Self::Json(value)
+    }
+}
 
 /// Optional resource limits shared by every cell in one code-mode session.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -41,13 +62,14 @@ pub enum CodeModeOutputTruncation {
     /// transmitting output (10,000 tokens by default). Clients must not truncate
     /// it again or append the script error: status and error metadata remain separate.
     ///
-    /// Between observations, the host retains at most
-    /// [`crate::host::BOUNDED_OUTPUT_MAX_BYTES`] of output payload. It also
-    /// bounds the storage for retained items separately, without charging it
-    /// against the payload or observation token budgets.
-    /// Ordinary text notices report overflow, even for a zero-token budget.
-    /// Media are indivisible and can be omitted if they exceed the collector.
-    /// Without overflow, formatting matches Core's client policy.
+    /// A complete observation keeps up to [`crate::host::BOUNDED_OUTPUT_MAX_BYTES`]
+    /// of text, [`crate::host::BOUNDED_OUTPUT_MAX_IMAGE_BYTES`] of inline image URLs,
+    /// and [`crate::host::BOUNDED_OUTPUT_MAX_AUDIO_BYTES`] of audio URLs, subject
+    /// to a separate item limit. While these limits hold, formatting matches
+    /// Core's client policy. On text overflow the collector keeps a prefix and a
+    /// rolling tail. Each image or audio clip is admitted if it fits its remaining
+    /// byte allowance. Eviction at the item limit can free space for later media.
+    /// Media are indivisible. Bounded loss notices survive even a zero-token budget.
     Server,
 }
 
@@ -56,6 +78,8 @@ pub enum CodeModeOutputTruncation {
 pub struct CodeModeSessionOptions {
     pub cell_execution_limits: CodeModeSessionCellExecutionLimits,
     pub output_truncation: CodeModeOutputTruncation,
+    /// Interval for idle gRPC heartbeats. Zero disables them.
+    pub heartbeat_interval_s: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -234,6 +258,11 @@ pub trait CodeModeSessionProvider: Send + Sync {
     }
 
     fn create_session(&self) -> CodeModeSessionProviderFuture<'_>;
+
+    /// Returns the default options for callers that need to override one setting.
+    fn default_session_options(&self) -> CodeModeSessionOptions {
+        CodeModeSessionOptions::default()
+    }
 
     /// Creates a session whose cells share the supplied execution limits.
     ///

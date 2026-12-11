@@ -4,7 +4,11 @@ use std::time::Duration;
 
 use codex_protocol::ThreadId;
 use codex_protocol::models::BaseInstructions;
+use codex_protocol::models::ResponseInputItem;
+use codex_protocol::models::ResponseItem;
+use codex_protocol::models::input_text;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::HistoryPosition;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode;
@@ -17,9 +21,176 @@ use tempfile::TempDir;
 use super::*;
 use crate::CreateThreadParams;
 use crate::LiveThread;
+use crate::OriginalHistoryRequest;
+use crate::PersistContext;
 use crate::ThreadPersistenceMetadata;
 use crate::UpdateThreadMetadataParams;
 use crate::local::test_support::test_config;
+
+#[tokio::test]
+async fn appended_history_is_readable_after_metadata_failure() {
+    let (_home, store, runtime) = store_with_runtime().await;
+    let thread_id = ThreadId::new();
+    let mut params = create_thread_params(thread_id);
+    params.history_mode = ThreadHistoryMode::Paginated;
+    let live = LiveThread::create(store.clone(), params)
+        .await
+        .expect("create live thread");
+    // Keep the canonical writer open while SQLite metadata updates fail.
+    runtime.close().await;
+
+    let message = ResponseItem::from(ResponseInputItem::Message {
+        role: "user".to_string(),
+        content: vec![input_text("Stop the release.")],
+        phase: None,
+    });
+    let items = [RolloutItem::ResponseItem(message.clone().into())];
+    let error = live
+        .append_items(&items)
+        .await
+        .expect_err("surface the metadata failure");
+    assert!(error.to_string().contains("failed to read thread metadata"));
+    store.flush_thread(thread_id).await.expect("flush history");
+    let start = HistoryPosition {
+        thread_id,
+        end_ordinal_exclusive: 0,
+        end_byte_offset: 0,
+    };
+    let history = store
+        .read_original_history(thread_id, OriginalHistoryRequest::After(start))
+        .await
+        .expect("read committed history");
+    let RolloutItem::ResponseItem(saved) = &history.items.last().expect("saved instruction").item
+    else {
+        panic!("expected appended user message");
+    };
+    assert_eq!(saved.item, message);
+    live.discard().await.expect("remove writer");
+}
+
+#[tokio::test]
+async fn paginated_metadata_write_failure_stays_pending_until_retry() {
+    let (_home, store, runtime) = store_with_runtime().await;
+    let thread_id = ThreadId::new();
+    let mut params = create_thread_params(thread_id);
+    params.history_mode = ThreadHistoryMode::Paginated;
+    let live_thread = LiveThread::create(store.clone(), params)
+        .await
+        .expect("create live thread");
+    let pool = store
+        .config
+        .sqlite
+        .open_read_write_pool(&store.config.sqlite.state_db_path())
+        .await
+        .expect("open SQL observer");
+    sqlx::query(
+        "CREATE TRIGGER reject_metadata BEFORE INSERT ON threads BEGIN SELECT RAISE(ABORT, 'metadata write rejected'); END",
+    )
+    .execute(&pool)
+    .await
+    .expect("reject index writes");
+
+    let error = live_thread
+        .persist(PersistContext::Standard)
+        .await
+        .expect_err("failed index writes must remain pending");
+    assert!(error.to_string().contains("metadata write rejected"));
+    assert_eq!(
+        runtime.get_thread(thread_id).await.expect("read index"),
+        None
+    );
+
+    sqlx::query("DROP TRIGGER reject_metadata")
+        .execute(&pool)
+        .await
+        .expect("allow index writes");
+    live_thread
+        .persist(PersistContext::Standard)
+        .await
+        .expect("retry pending metadata");
+    let metadata = runtime
+        .get_thread(thread_id)
+        .await
+        .expect("read index")
+        .expect("pending metadata was indexed");
+    assert_eq!(
+        (metadata.id, metadata.history_mode, metadata.model_provider),
+        (
+            thread_id,
+            ThreadHistoryMode::Paginated,
+            "test-provider".to_string()
+        )
+    );
+    live_thread
+        .shutdown()
+        .await
+        .expect("shutdown indexed thread");
+}
+
+#[tokio::test]
+async fn metadata_patch_failure_does_not_partially_apply() {
+    let (_home, store, runtime) = store_with_runtime().await;
+    let thread_id = ThreadId::new();
+    let mut params = create_thread_params(thread_id);
+    params.history_mode = ThreadHistoryMode::Paginated;
+    let live_thread = LiveThread::create(store.clone(), params)
+        .await
+        .expect("create thread");
+    live_thread
+        .persist(PersistContext::Standard)
+        .await
+        .expect("persist thread");
+    let before = runtime.get_thread(thread_id).await.expect("read metadata");
+    let pool = store
+        .config
+        .sqlite
+        .open_read_write_pool(&store.config.sqlite.state_db_path())
+        .await
+        .expect("open SQL observer");
+    sqlx::query("CREATE TRIGGER reject_memory_mode BEFORE UPDATE OF memory_mode ON threads BEGIN SELECT RAISE(ABORT, 'memory mode rejected'); END")
+        .execute(&pool).await.expect("reject memory preference update");
+    let patch = ThreadMetadataPatch {
+        model: Some("changed-model".to_string()),
+        memory_mode: Some(ThreadMemoryMode::Disabled),
+        ..Default::default()
+    };
+    live_thread
+        .update_metadata(patch.clone(), /*include_archived*/ false)
+        .await
+        .expect_err("reject the entire patch");
+    assert_eq!(
+        runtime.get_thread(thread_id).await.expect("read metadata"),
+        before
+    );
+
+    sqlx::query("DROP TRIGGER reject_memory_mode")
+        .execute(&pool)
+        .await
+        .expect("allow update");
+    live_thread
+        .update_metadata(patch, /*include_archived*/ false)
+        .await
+        .expect("retry patch");
+    let metadata = runtime
+        .get_thread(thread_id)
+        .await
+        .expect("read metadata")
+        .expect("thread");
+    assert_eq!(
+        (
+            metadata.model,
+            runtime
+                .get_thread_memory_mode(thread_id)
+                .await
+                .expect("memory mode")
+        ),
+        (
+            Some("changed-model".to_string()),
+            Some("disabled".to_string())
+        )
+    );
+    live_thread.shutdown().await.expect("shutdown thread");
+}
 
 #[tokio::test]
 async fn naming_empty_paginated_thread_materializes_rollout() {
@@ -106,6 +277,63 @@ async fn naming_empty_paginated_thread_propagates_rollout_persistence_failure() 
             .and_then(|metadata| metadata.name),
         None
     );
+}
+
+#[tokio::test]
+async fn saved_daybreak_preference_survives_materialization_and_prefers_the_stored_choice() {
+    let (_home, store, _runtime) = store_with_runtime().await;
+    for (staged, persisted) in [
+        (Some(false), Some(true)),
+        (Some(true), Some(false)),
+        (None, None),
+    ] {
+        let thread_id = ThreadId::new();
+        if staged.is_some() {
+            store
+                .stage_pending_thread_metadata(
+                    thread_id,
+                    ThreadMetadataPatch {
+                        daybreak_enabled: staged,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("stage Daybreak preference");
+        }
+        let pending = crate::PendingDaybreakPreference::read(store.as_ref(), thread_id)
+            .await
+            .expect("read staged preference");
+        let live = LiveThread::create(store.clone(), create_thread_params(thread_id))
+            .await
+            .expect("create thread");
+        live.append_items(&[user_message_item("materialize the saved preference")])
+            .await
+            .expect("materialize thread");
+        assert_pending_metadata_consumed(&store, thread_id).await;
+        assert_eq!(pending.resolve(/*stored*/ None), staged);
+
+        if persisted.is_some() {
+            store
+                .update_thread_metadata(UpdateThreadMetadataParams {
+                    thread_id,
+                    patch: ThreadMetadataPatch {
+                        daybreak_enabled: persisted,
+                        ..Default::default()
+                    },
+                    include_archived: false,
+                })
+                .await
+                .expect("save new preference");
+        }
+        let row = live
+            .read_thread(
+                /*include_archived*/ false, /*include_history*/ false,
+            )
+            .await
+            .expect("read stored preference");
+        assert_eq!(row.daybreak_enabled, persisted);
+        assert_eq!(pending.resolve(row.daybreak_enabled), persisted);
+    }
 }
 
 #[tokio::test]
@@ -475,8 +703,10 @@ fn create_thread_params(thread_id: ThreadId) -> CreateThreadParams {
         multi_agent_version: None,
         history_mode: ThreadHistoryMode::Legacy,
         history_base: None,
+        last_inherited_turn_id: None,
+        inherited_history_visibility: Default::default(),
         subagent_history_start_ordinal: None,
-        initial_window_id: uuid::Uuid::now_v7().to_string(),
+        initial_window_id: codex_protocol::ContextWindowId::new_uuid_v7(),
         runtime_workspace_roots: None,
         metadata: ThreadPersistenceMetadata {
             cwd: Some(std::env::current_dir().expect("cwd")),
@@ -496,4 +726,32 @@ fn user_message_item(message: &str) -> RolloutItem {
         text_elements: Vec::new(),
         ..Default::default()
     }))
+}
+
+#[tokio::test]
+async fn empty_rollout_does_not_override_deferred_thread_metadata() {
+    let (_home, store, _runtime) = store_with_runtime().await;
+    let thread_id = ThreadId::new();
+    let live_thread = LiveThread::create(store.clone(), create_thread_params(thread_id))
+        .await
+        .expect("create live thread");
+    let path = store
+        .live_rollout_path(thread_id)
+        .await
+        .expect("live rollout path");
+
+    // Model the filesystem between opening the file and flushing its first line.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::File::create(path).unwrap();
+    let error = live_thread
+        .read_thread(
+            /*include_archived*/ false, /*include_history*/ false,
+        )
+        .await
+        .expect_err("untouched thread has no stored record");
+    assert!(matches!(
+        error,
+        ThreadStoreError::InvalidRequest { message }
+            if message == format!("no rollout found for thread id {thread_id}")
+    ));
 }

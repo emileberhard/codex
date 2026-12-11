@@ -258,6 +258,7 @@ async fn guardian_review_event_ingests_custom_fact_with_optional_target_item() {
                         version: "1.0.0".to_string(),
                     },
                     capabilities: Some(InitializeCapabilities {
+                        required_human_approval: false,
                         explicit_gateway_oauth: false,
                         experimental_api: false,
                         request_attestation: false,
@@ -297,6 +298,7 @@ async fn guardian_review_event_ingests_custom_fact_with_optional_target_item() {
                     guardian_context_mode: None,
                     thread_id: "thread-guardian".to_string(),
                     turn_id: "turn-guardian".to_string(),
+                    root_turn_id: None,
                     review_id: "review-guardian".to_string(),
                     target_item_id: None,
                     approval_request_source: GuardianApprovalRequestSource::DelegatedSubagent,

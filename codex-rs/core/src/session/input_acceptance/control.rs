@@ -193,6 +193,7 @@ impl crate::CodexThread {
                 session.mark_interrupted();
                 live.append_items(&[RolloutItem::EventMsg(EventMsg::TurnAborted(
                     codex_protocol::protocol::TurnAbortedEvent {
+                        client_turn_id: None,
                         turn_id: Some(turn_id.to_string()),
                         root_turn_id: None,
                         reason: codex_protocol::protocol::TurnAbortReason::Interrupted,

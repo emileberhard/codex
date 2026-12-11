@@ -86,6 +86,7 @@ async fn referenced_files_record_the_exact_bytes_read_for_each_request() {
     let environment =
         ToolEnvironment::new("test".to_string(), PathUri::from_abs_path(&root), &access);
     let args = ImagegenArgs {
+        gif: None,
         prompt: "combine the references".to_string(),
         transparent_background: false,
         referenced_image_paths: Some(vec![second.clone(), first.clone()]),
@@ -110,6 +111,7 @@ async fn referenced_files_record_the_exact_bytes_read_for_each_request() {
         let inputs = [(&second, &second_bytes), (&first, &first_bytes)];
         let expected = PreparedImageRequest {
             request: ImageRequest::Edit(ImageEditRequest {
+                output: None,
                 images: inputs
                     .iter()
                     .map(|(_, bytes)| ImageReference::Inline {
@@ -129,7 +131,7 @@ async fn referenced_files_record_the_exact_bytes_read_for_each_request() {
             input_images: inputs
                 .iter()
                 .map(|(path, bytes)| ImageGenerationInputImage {
-                    path: (*path).clone(),
+                    path: (*path).clone().into(),
                     sha256: format!("{:x}", Sha256::digest(bytes)),
                 })
                 .collect(),
@@ -154,6 +156,7 @@ async fn unreadable_or_invalid_reference_does_not_build_an_edit_request() {
         ToolEnvironment::new("test".to_string(), PathUri::from_abs_path(&root), &access);
     for path in [root.join("missing.png"), invalid] {
         let args = ImagegenArgs {
+            gif: None,
             prompt: "edit the reference".to_string(),
             transparent_background: false,
             referenced_image_paths: Some(vec![path]),
@@ -172,7 +175,12 @@ fn artifact_path_sanitizes_session_and_call_ids() {
     let save_root = AbsolutePathBuf::current_dir().expect("current directory should be absolute");
 
     assert_eq!(
-        image_generation_artifact_path(&save_root, "../session", "../call"),
+        image_generation_artifact_path(
+            &save_root,
+            "../session",
+            "../call",
+            super::GeneratedImageFormat::Png
+        ),
         save_root
             .join("generated_images")
             .join("___session")
@@ -182,7 +190,9 @@ fn artifact_path_sanitizes_session_and_call_ids() {
 
 #[test]
 fn uses_reserved_image_gen_namespace() {
-    let ToolSpec::Namespace(spec) = imagegen_tool_spec() else {
+    let ToolSpec::Namespace(spec) = imagegen_tool_spec(
+        /*gif_enabled*/ false, /*per_environment_context*/ false,
+    ) else {
         panic!("imagegen should advertise a namespace tool");
     };
     assert_eq!(spec.name, IMAGE_GEN_NAMESPACE);
@@ -194,18 +204,25 @@ fn uses_reserved_image_gen_namespace() {
 
 #[test]
 fn imagegen_code_mode_declaration_describes_generated_image_result() {
-    let spec = imagegen_tool_spec();
+    let spec = imagegen_tool_spec(
+        /*gif_enabled*/ false, /*per_environment_context*/ true,
+    );
     let definitions = codex_tools::collect_code_mode_tool_definitions(
         [&spec],
-        /*code_mode_input_schema_max_bytes*/ None,
+        Default::default(),
+        Default::default(),
     );
     let [definition] = definitions.as_slice() else {
         panic!("imagegen should produce one code-mode declaration");
     };
-    let (_, return_type) = definition
+    let (input, return_type) = definition
         .description
         .rsplit_once("): Promise<")
         .expect("imagegen declaration should return a promise");
+    assert!(
+        input.contains("environment_id?: string") && input.contains("path: string"),
+        "{input}"
+    );
     assert_eq!(
         return_type,
         "{ image_url: string; output_hint?: string; }>; };\n```"
@@ -214,7 +231,9 @@ fn imagegen_code_mode_declaration_describes_generated_image_result() {
 
 #[test]
 fn imagegen_output_schema_does_not_change_direct_api_serialization() {
-    let spec = imagegen_tool_spec();
+    let spec = imagegen_tool_spec(
+        /*gif_enabled*/ false, /*per_environment_context*/ false,
+    );
     let mut without_output_schema = spec.clone();
     let ToolSpec::Namespace(namespace) = &mut without_output_schema else {
         panic!("imagegen should advertise a namespace tool");
@@ -235,6 +254,7 @@ async fn omitted_references_generate_with_fixed_defaults() {
     assert_eq!(
         request_for_call_args(
             &ImagegenArgs {
+                gif: None,
                 prompt: "paint a moonlit lake".to_string(),
                 transparent_background: false,
                 referenced_image_paths: None,
@@ -247,6 +267,7 @@ async fn omitted_references_generate_with_fixed_defaults() {
         .expect("generation request should build"),
         PreparedImageRequest {
             request: ImageRequest::Generate(ImageGenerationRequest {
+                output: None,
                 prompt: "paint a moonlit lake".to_string(),
                 background: Some(ImageBackground::Opaque),
                 model: "gpt-image-2".to_string(),
@@ -334,6 +355,7 @@ async fn recent_image_fallback_selects_newest_images_in_chronological_order() {
     assert_eq!(
         request_for_call_args(
             &ImagegenArgs {
+                gif: None,
                 prompt: "change the lighting".to_string(),
                 transparent_background: false,
                 referenced_image_paths: None,
@@ -358,6 +380,7 @@ async fn recent_image_fallback_selects_newest_images_in_chronological_order() {
 async fn recent_image_fallback_passes_file_backed_image_to_edit_request() {
     let request = request_for_call_args(
         &ImagegenArgs {
+            gif: None,
             prompt: "change the lighting".to_string(),
             transparent_background: false,
             referenced_image_paths: None,
@@ -389,6 +412,7 @@ async fn recent_image_fallback_passes_file_backed_image_to_edit_request() {
         request,
         PreparedImageRequest {
             request: ImageRequest::Edit(ImageEditRequest {
+                output: None,
                 images: vec![ImageReference::File {
                     file_id: "newer-file-backed-image".to_string(),
                 }],
@@ -409,6 +433,7 @@ async fn recent_image_fallback_passes_file_backed_image_to_edit_request() {
 async fn recent_image_fallback_passes_file_backed_tool_output_to_edit_request() {
     let request = request_for_call_args(
         &ImagegenArgs {
+            gif: None,
             prompt: "change the lighting".to_string(),
             transparent_background: false,
             referenced_image_paths: None,
@@ -447,6 +472,7 @@ async fn recent_image_fallback_passes_file_backed_tool_output_to_edit_request() 
         request,
         PreparedImageRequest {
             request: ImageRequest::Edit(ImageEditRequest {
+                output: None,
                 images: vec![ImageReference::File {
                     file_id: "newer-file-backed-image".to_string(),
                 }],
@@ -466,6 +492,7 @@ async fn recent_image_fallback_passes_file_backed_tool_output_to_edit_request() 
 async fn conflicting_image_selectors_return_tool_error() {
     let error = request_for_call_args(
         &ImagegenArgs {
+            gif: None,
             prompt: "change the lighting".to_string(),
             transparent_background: false,
             referenced_image_paths: Some(vec![
@@ -487,28 +514,13 @@ async fn conflicting_image_selectors_return_tool_error() {
     );
 }
 
-#[tokio::test]
-async fn too_many_referenced_image_paths_return_tool_error() {
-    let error = request_for_call_args(
-        &ImagegenArgs {
-            prompt: "change the lighting".to_string(),
-            transparent_background: false,
-            referenced_image_paths: Some(
-                (0..6)
-                    .map(|index| {
-                        format!("/tmp/image-{index}.png")
-                            .try_into()
-                            .expect("test path should be absolute")
-                    })
-                    .collect(),
-            ),
-            num_last_images_to_include: None,
-        },
-        &[],
-        &[],
-    )
-    .await
-    .expect_err("too many paths should fail before reading files");
+#[test]
+fn too_many_referenced_image_paths_return_tool_error() {
+    let image = serde_json::json!({ "environment_id": "remote", "path": std::env::temp_dir().join("image.png") });
+    let arguments =
+        serde_json::json!({"prompt": "combine", "referenced_image_paths": vec![image; 6]});
+    let error = ImagegenArgs::<super::QualifiedImagePath>::parse(&arguments.to_string())
+        .expect_err("too many paths should fail before resolving environments");
 
     assert_eq!(
         error.to_string(),
@@ -520,6 +532,7 @@ async fn too_many_referenced_image_paths_return_tool_error() {
 async fn recent_image_fallback_requires_requested_count() {
     let error = request_for_call_args(
         &ImagegenArgs {
+            gif: None,
             prompt: "change the lighting".to_string(),
             transparent_background: false,
             referenced_image_paths: None,
@@ -586,7 +599,7 @@ fn generated_output_returns_generated_image_helper_input_in_code_mode() {
     };
 
     assert_eq!(
-        output.code_mode_result(&function_payload()),
+        output.code_mode_result(&function_payload()).into_json(),
         serde_json::json!({
             "image_url": format!("data:image/png;base64,{RESULT}"),
             "output_hint": "generated image save hint",
@@ -603,7 +616,7 @@ fn generated_output_omits_oversized_output_hint() {
     };
 
     assert_eq!(
-        output.code_mode_result(&function_payload()),
+        output.code_mode_result(&function_payload()).into_json(),
         serde_json::json!({
             "image_url": format!("data:image/png;base64,{RESULT}"),
         })
@@ -650,6 +663,7 @@ fn image_output(image: &str) -> FunctionCallOutputPayload {
 
 fn expected_edit_request(prompt: &str, images: &[&str]) -> ImageEditRequest {
     ImageEditRequest {
+        output: None,
         images: images
             .iter()
             .map(|image| ImageReference::Inline {

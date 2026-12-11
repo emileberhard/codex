@@ -6,7 +6,7 @@ use super::connection_handling_websocket::read_jsonrpc_message;
 use super::connection_handling_websocket::read_response_for_id;
 use super::connection_handling_websocket::send_request;
 use super::connection_handling_websocket::spawn_websocket_server;
-use super::connection_handling_websocket::spawn_websocket_server_with_args;
+use super::connection_handling_websocket::spawn_websocket_server_with_env;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -140,11 +140,14 @@ async fn exercise_checkpoint(
     .await;
     let home = TempDir::new()?;
     create_config_toml(home.path(), server.uri(), "never")?;
-    let (_process, address) = spawn_websocket_server_with_args(
+    let (_process, address) = spawn_websocket_server_with_env(
         home.path(),
         "ws://127.0.0.1:0",
         &[],
-        &[("CODEX_TEST_OBSERVATION_BARRIER", &barrier_address)],
+        &[(
+            "CODEX_TEST_OBSERVATION_BARRIER",
+            std::ffi::OsStr::new(&barrier_address),
+        )],
     )
     .await?;
     let mut interactive = connect_websocket(address).await?;

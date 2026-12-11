@@ -17,6 +17,8 @@ pub(super) struct DurableInputRequest {
     #[serde(serialize_with = "serialize_additional_context")]
     pub(super) additional_context:
         std::collections::BTreeMap<String, codex_protocol::protocol::AdditionalContextEntry>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) clears_additional_context: bool,
     pub(super) responsesapi_client_metadata: Option<HashMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) responsesapi_client_metadata_patch: Option<HashMap<String, String>>,
@@ -27,7 +29,10 @@ impl DurableInputRequest {
         let mut request = codex_protocol::turn_input::TurnInputRequest::new(self.input)
             .with_thread_settings(restore_settings(&self.settings)?)
             .on_start(self.start)
-            .with_additional_context(self.additional_context)
+            .with_additional_context(
+                (self.clears_additional_context || !self.additional_context.is_empty())
+                    .then_some(self.additional_context),
+            )
             .with_responses_metadata(self.responsesapi_client_metadata)
             .with_responses_metadata_patch(self.responsesapi_client_metadata_patch);
         request.user_item_uuid = self.user_item_uuid;
@@ -159,6 +164,7 @@ pub(super) fn restore_settings(
     let profile_roots: Option<Vec<codex_utils_path_uri::PathUri>> =
         read(value, "profileWorkspaceRoots")?;
     Ok(ThreadSettingsOverrides {
+        request_country: None,
         environments,
         runtime_workspace_roots: read(value, "runtimeWorkspaceRoots")?,
         profile_workspace_roots: profile_roots

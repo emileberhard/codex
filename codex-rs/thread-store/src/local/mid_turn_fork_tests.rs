@@ -99,7 +99,7 @@ async fn fork_keeps_the_open_turn_start_behind_a_compaction() {
         assert!(matches!(context.first(), Some(RolloutItem::SessionMeta(_))));
         assert!(matches!(
             context.get(1),
-            Some(RolloutItem::EventMsg(EventMsg::TurnStarted(event))) if event.turn_id == "turn-1"
+            Some(RolloutItem::EventMsg { event: EventMsg::TurnStarted(event), .. }) if event.turn_id == "turn-1"
         ));
         assert!(matches!(context.get(2), Some(RolloutItem::Compacted(_))));
         assert_eq!(turn_starts(context, "turn-1"), 1);
@@ -195,6 +195,8 @@ async fn paginated_source(codex_home: &Path) -> (LocalThreadStore, ThreadId) {
     let thread_id = ThreadId::default();
     store
         .create_thread(CreateThreadParams {
+            last_inherited_turn_id: None,
+            inherited_history_visibility: Default::default(),
             attached_thread: false,
             creator_user_id: None,
             creator_account_id: None,
@@ -213,7 +215,7 @@ async fn paginated_source(codex_home: &Path) -> (LocalThreadStore, ThreadId) {
             history_mode: ThreadHistoryMode::Paginated,
             history_base: None,
             subagent_history_start_ordinal: None,
-            initial_window_id: "window-1".to_string(),
+            initial_window_id: codex_protocol::ContextWindowId::new_uuid_v7(),
             runtime_workspace_roots: None,
             metadata: ThreadPersistenceMetadata {
                 cwd: Some(std::env::current_dir().expect("cwd")),
@@ -263,6 +265,7 @@ fn assistant_message(thread_id: ThreadId, turn_id: &str, id: &str) -> [RolloutIt
 
 fn agent_message(id: &str) -> TurnItem {
     TurnItem::AgentMessage(AgentMessageItem {
+        moderation: None,
         id: id.to_string(),
         content: vec![AgentMessageContent::Text {
             text: id.to_string(),
@@ -321,6 +324,7 @@ fn item_started(thread_id: ThreadId, turn_id: &str, item: TurnItem) -> RolloutIt
 
 fn item_completed(thread_id: ThreadId, turn_id: &str, item: TurnItem) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+        content_token_count: None,
         thread_id,
         turn_id: turn_id.to_string(),
         item,
@@ -331,6 +335,7 @@ fn item_completed(thread_id: ThreadId, turn_id: &str, item: TurnItem) -> Rollout
 
 fn turn_started(turn_id: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
+        client_turn_id: None,
         turn_attribution: None,
         turn_id: turn_id.to_string(),
         root_turn_id: None,
@@ -343,6 +348,7 @@ fn turn_started(turn_id: &str) -> RolloutItem {
 
 fn turn_completed(turn_id: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+        client_turn_id: None,
         root_turn_id: None,
         turn_id: turn_id.to_string(),
         last_agent_message: None,
@@ -395,7 +401,7 @@ fn turn_starts(items: &[RolloutItem], turn_id: &str) -> usize {
         .filter(|item| {
             matches!(
                 item,
-                RolloutItem::EventMsg(EventMsg::TurnStarted(event)) if event.turn_id == turn_id
+                RolloutItem::EventMsg { event: EventMsg::TurnStarted(event), .. } if event.turn_id == turn_id
             )
         })
         .count()

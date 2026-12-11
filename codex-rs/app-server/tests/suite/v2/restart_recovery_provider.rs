@@ -7,7 +7,7 @@ use super::daemon_update_recovery::connect_daemon_client;
 use super::daemon_update_recovery::request;
 use anyhow::Context;
 use anyhow::Result;
-use app_test_support::DISABLE_PLUGIN_STARTUP_TASKS_ARG;
+use app_test_support::DEFAULT_APP_SERVER_TEST_ARGS;
 use app_test_support::create_final_assistant_message_sse_response;
 use codex_app_server_protocol::InitializeCapabilities;
 use codex_app_server_transport::daemon_recovery_file_path;
@@ -184,7 +184,7 @@ fn app_server(home: &Path, socket_path: &Path) -> Result<Command> {
     let mut command = Command::new(codex_utils_cargo_bin::cargo_bin("codex-app-server")?);
     command
         .args(["--listen", &format!("unix://{}", socket_path.display())])
-        .arg(DISABLE_PLUGIN_STARTUP_TASKS_ARG)
+        .args(DEFAULT_APP_SERVER_TEST_ARGS)
         .arg("--managed-daemon")
         .env("CODEX_HOME", home)
         .env(

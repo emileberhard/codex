@@ -54,13 +54,13 @@ use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
 use codex_app_server_protocol::ThreadUnsubscribeResponse;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
+use codex_app_server_protocol::TurnsPage;
 use codex_app_server_protocol::UserInput;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::ConfigBuilder;
@@ -118,6 +118,9 @@ async fn list_threads(mcp: &mut TestAppServer) -> Result<ThreadListResponse> {
     let list_id = mcp
         .send_thread_list_request(ThreadListParams {
             include_completion_times: None,
+            include_attached_threads: false,
+            current_account_only: false,
+            included_thread_ids: None,
             excluded_thread_ids: None,
             attached_to_thread_id: None,
             originators: None,
@@ -240,6 +243,20 @@ async fn thread_fork_creates_new_thread_and_emits_started() -> Result<()> {
     let thread_path = thread.path.clone().expect("thread path");
     assert!(thread_path.as_path().is_absolute());
     assert_ne!(thread_path.as_path(), original_path);
+    assert_eq!(
+        (
+            read_session_meta_line(&original_path)
+                .await?
+                .meta
+                .account_scoped,
+            read_session_meta_line(thread_path.as_path())
+                .await?
+                .meta
+                .account_scoped,
+        ),
+        (false, true),
+        "forking legacy history creates a newly account-scoped thread"
+    );
     assert!(thread.cwd.as_path().is_absolute());
     assert_eq!(thread.source, SessionSource::VsCode);
     assert_eq!(thread.thread_source, Some(ThreadSource::User));
@@ -902,7 +919,7 @@ async fn assert_thread_fork_at_named_boundary_keeps_only_terminal_prefix(
         .with_codex_home(codex_home.path())
         .build_initialized()
         .await?;
-    let _: ThreadResumeResponse = resumed
+    let reopened: ThreadResumeResponse = resumed
         .request(|request_id| ClientRequest::ThreadResume {
             request_id,
             params: ThreadResumeParams {
@@ -922,6 +939,34 @@ async fn assert_thread_fork_at_named_boundary_keeps_only_terminal_prefix(
         })
         .await?;
     assert!(after_resume.data.is_empty());
+
+    if history_mode == ThreadHistoryMode::Paginated {
+        assert_eq!(reopened.thread.preview, "first");
+        // The source is closed. Place the next fork boundary immediately after a compaction
+        // whose replacement history no longer contains the opening user message.
+        for item in [
+            RolloutItem::Compacted(serde_json::from_value(json!({
+                "message": "summary", "replacement_history": [], "window_number": 1
+            }))?),
+            RolloutItem::EventMsg(EventMsg::TurnStarted(serde_json::from_value(json!({
+                "turn_id": "after-compaction"
+            }))?)),
+        ] {
+            append_rollout_item_to_path(&source_path, &item).await?;
+        }
+        let fork: ThreadForkResponse = resumed
+            .request(|request_id| ClientRequest::ThreadFork {
+                request_id,
+                params: ThreadForkParams {
+                    thread_id: source_thread.id,
+                    before_turn_id: Some("after-compaction".to_string()),
+                    exclude_turns: true,
+                    ..Default::default()
+                },
+            })
+            .await?;
+        assert_eq!(fork.thread.preview, "first");
+    }
 
     Ok(())
 }
@@ -1286,6 +1331,7 @@ async fn thread_fork_can_cut_before_unfinished_stored_turn() -> Result<()> {
         &RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: unfinished_turn_id.to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: None,
@@ -1428,15 +1474,8 @@ async fn thread_fork_can_exclude_turns_and_skip_restored_token_usage() -> Result
     assert_eq!(thread.preview, "Saved user message");
     assert!(thread.turns.is_empty());
 
-    let note = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_notification_message("thread/tokenUsage/updated"),
-    )
-    .await;
-    assert!(
-        note.is_err(),
-        "excludeTurns=true should not replay token usage"
-    );
+    mcp.assert_no_notification("thread/tokenUsage/updated", DEFAULT_READ_TIMEOUT)
+        .await?;
 
     Ok(())
 }
@@ -1567,6 +1606,7 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-1".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: Some(10),
@@ -1576,6 +1616,7 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id: "turn-1".to_string(),
+            client_turn_id: None,
             last_agent_message: None,
             error: None,
             started_at: Some(10),
@@ -1606,6 +1647,15 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
     assert_eq!(forked_thread.forked_from_id, Some(conversation_id.clone()));
     assert_eq!(forked_thread.turns.len(), 1);
     let forked_thread_id = forked_thread.id.clone();
+    let listed = list_threads(&mut mcp).await?;
+    assert_eq!(
+        listed
+            .data
+            .iter()
+            .find(|thread| thread.id == forked_thread_id)
+            .map(|thread| thread.preview.as_str()),
+        Some("Saved user message")
+    );
     let forked_path = forked_thread.path.expect("forked rollout path");
     assert!(!std::fs::read_to_string(forked_path.as_path())?.contains("Saved user message"));
     let meta = read_session_meta_line(forked_path.as_path()).await?;
@@ -1631,6 +1681,15 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
         mcp.read_stream_until_notification_message("turn/completed"),
     )
     .await??;
+    let listed = list_threads(&mut mcp).await?;
+    assert_eq!(
+        listed
+            .data
+            .iter()
+            .find(|thread| thread.id == forked_thread_id)
+            .map(|thread| thread.preview.as_str()),
+        Some("Saved user message")
+    );
     let requests = server.received_requests().await.expect("wiremock requests");
     let response_request = requests
         .iter()
@@ -1726,14 +1785,8 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
             },
         })
         .await?;
-    assert!(
-        timeout(
-            std::time::Duration::from_millis(250),
-            mcp.read_stream_until_notification_message("thread/closed"),
-        )
-        .await
-        .is_err()
-    );
+    mcp.assert_no_notification("thread/closed", std::time::Duration::from_millis(250))
+        .await?;
     Ok(())
 }
 
@@ -1875,7 +1928,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
     let codex_home = TempDir::new()?;
     let config = MockResponsesConfig::new(&server.uri());
     let (config, expected_marker_role, thread_source) = match multi_agent_version {
-        MultiAgentVersion::V2 => (
+        MultiAgentVersion::V2 | MultiAgentVersion::V3 => (
             config.enable_feature(Feature::MultiAgentV2),
             "developer",
             Some(ThreadSource::Subagent),
@@ -1912,6 +1965,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
     };
     let completed_user_item = |id: &str, completed_at_ms| {
         RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+            content_token_count: None,
             thread_id: source_id,
             turn_id: "active-turn".to_string(),
             item: CoreTurnItem::UserMessage(UserMessageItem {
@@ -1931,6 +1985,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         &RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "active-turn".to_string(),
+            client_turn_id: None,
             root_turn_id: Some("causal-root".to_string()),
             trace_id: None,
             started_at: Some(10),
@@ -1945,6 +2000,11 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         &completed_user_item("before-fork", /*completed_at_ms*/ 1),
     )
     .await?;
+    let pending_call = serde_json::from_value(json!({
+        "type": "response_item",
+        "payload": {"type": "custom_tool_call", "call_id": "pending", "name": "apply_patch", "input": "patch"}
+    }))?;
+    append_rollout_item_to_path(&source_path, &pending_call).await?;
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
         .without_auto_env()
@@ -2014,7 +2074,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         [
             RolloutLine { item: RolloutItem::SessionMeta(_), .. },
             RolloutLine {
-                item: RolloutItem::EventMsg(EventMsg::ThreadSettingsApplied(_)),
+                item: RolloutItem::EventMsg { event: EventMsg::ThreadSettingsApplied(_), .. },
                 ..
             },
             RolloutLine {
@@ -2022,7 +2082,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
                 ..
             },
             RolloutLine {
-                item: RolloutItem::EventMsg(EventMsg::TurnAborted(aborted)),
+                item: RolloutItem::EventMsg { event: EventMsg::TurnAborted(aborted), .. },
                 ..
             },
         ] if matches!(
@@ -2043,6 +2103,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         &RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id: "active-turn".to_string(),
+            client_turn_id: None,
             last_agent_message: None,
             error: None,
             started_at: Some(10),
@@ -2080,6 +2141,11 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         .body_json::<Value>()?["input"]
         .clone();
     let serialized_input = serde_json::to_string(&input)?;
+    assert!(input.as_array().expect("model input").iter().any(|item| {
+        item["type"] == "custom_tool_call_output"
+            && item["call_id"] == "pending"
+            && item["output"] == "aborted"
+    }));
     assert!(serialized_input.contains("before-fork model input"));
     assert!(!serialized_input.contains("after-fork model input"));
     assert!(input.as_array().is_some_and(|items| {
@@ -2095,7 +2161,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         })
     }));
 
-    let ThreadTurnsListResponse { data: turns, .. } = mcp
+    let TurnsPage { data: turns, .. } = mcp
         .request(|request_id| ClientRequest::ThreadTurnsList {
             request_id,
             params: ThreadTurnsListParams {
@@ -2150,7 +2216,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
     assert_eq!(search.data.len(), 1);
     assert_eq!(search.data[0].item_id, "before-fork");
     assert!(search.next_cursor.is_none());
-    let searched_turns: ThreadTurnsListResponse = mcp
+    let searched_turns: TurnsPage = mcp
         .request(|request_id| ClientRequest::ThreadTurnsList {
             request_id,
             params: ThreadTurnsListParams {
@@ -2177,7 +2243,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
             },
         })
         .await?;
-    let ThreadTurnsListResponse {
+    let TurnsPage {
         data: nested_turns, ..
     } = mcp
         .request(|request_id| ClientRequest::ThreadTurnsList {
@@ -2378,6 +2444,8 @@ async fn thread_fork_surfaces_cloud_config_bundle_load_errors() -> Result<()> {
     let refresh_token_url = format!("{}/oauth/token", server.uri());
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
+        // Startup falls back to defaults after the 401 and ignores config.toml.
+        .with_args(&["-c", &format!("chatgpt_base_url={chatgpt_base_url:?}")])
         .without_auto_env()
         .with_env_overrides(&[
             ("OPENAI_API_KEY", None),
@@ -2830,6 +2898,7 @@ async fn inheriting_fork_preserves_parent_config(history_mode: ThreadHistoryMode
                 name: "parent_tool".into(),
                 description: "The parent's client-provided tool description.".into(),
                 input_schema: json!({"type": "object", "properties": {}}),
+                output_schema: None,
                 defer_loading: false,
             })]),
             ..Default::default()
@@ -3025,10 +3094,7 @@ async fn fork_option_disables_mcp_servers(
     )?;
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-5.4")
-        .with_root_config(&format!(
-            "model_catalog_json = {}\nfeatures.incremental_tools = {incremental_tools}",
-            serde_json::to_string(&catalog)?
-        ))
+        .with_root_config(&format!("features.incremental_tools = {incremental_tools}"))
         .with_extra_config(&format!(
             "[mcp_servers.fixture]\nurl = \"{}/mcp\"\nrequired = true\n",
             mcp_server.uri()
@@ -3041,6 +3107,8 @@ async fn fork_option_disables_mcp_servers(
     let parent = app
         .start_thread(ThreadStartParams {
             history_mode: Some(history_mode),
+            // Only the parent catalog advertises the capability used by the prediction fork.
+            config: Some([("model_catalog_json".into(), json!(catalog))].into()),
             ..Default::default()
         })
         .await?;

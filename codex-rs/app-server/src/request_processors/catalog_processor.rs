@@ -179,11 +179,27 @@ impl CatalogRequestProcessor {
         &self,
         params: ModelListParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let (config, models_manager) = self
-            .model_catalog
-            .current()
-            .await
-            .map_err(|err| config_load_error(&err))?;
+        let (config, models_manager) = match params.model_provider.as_deref() {
+            None => self
+                .model_catalog
+                .current()
+                .await
+                .map_err(|err| config_load_error(&err))?,
+            Some(provider_id) => {
+                if let Some(active) = self.model_catalog.current_for_provider(provider_id).await {
+                    active
+                } else {
+                    let config =
+                        config_for_provider(&self.config_manager, Some(provider_id)).await?;
+                    // A named catalog must not replace the default provider's disk cache.
+                    let manager = self.thread_manager.temporary_models_manager_for_config(
+                        &config,
+                        &codex_models_manager::manager::ModelCatalogSettings::default(),
+                    );
+                    (config, manager)
+                }
+            }
+        };
         // Gate the same provider used by the catalog, including when its model cache is warm.
         // Resolving credentials may refresh them, but explicit host policy prevents browser login.
         if let Some(gateway) = codex_model_provider::create_model_provider(
@@ -198,23 +214,23 @@ impl CatalogRequestProcessor {
                 .check_thread_model_provider(&config)
                 .await
                 .map_err(|err| config_load_error(&err))?;
-            if gateway.resolve_access_token().await.is_err() {
+            if let Err(error) = gateway.resolve_access_token().await {
                 let current = self
                     .config_manager
-                    .load_latest_config(/*fallback_cwd*/ None)
+                    .load_non_project_config_with_provider(params.model_provider.as_deref())
                     .await
                     .map_err(|err| config_load_error(&err))?;
-                // Configuration edits without an account transition still require a restart to refresh the model catalog.
-                if current.model_provider_id != config.model_provider_id
-                    || current.model_provider != config.model_provider
+                // An explicit selection need not match the current default.
+                if current.model_providers.get(&config.model_provider_id)
+                    != Some(&config.model_provider)
+                    || (params.model_provider.is_none()
+                        && current.model_provider_id != config.model_provider_id)
                 {
                     return Err(invalid_request(
                         "Model provider settings changed. Restart Codex to apply them, then retry fetching the model list",
                     ));
                 }
-                return Err(invalid_request(
-                    "Gateway sign-in required or unavailable. Complete gateway sign-in and retry fetching the model list",
-                ));
+                return Err(invalid_request(error.to_string()));
             }
         }
         self.list_models(params, config, models_manager)
@@ -293,6 +309,7 @@ impl CatalogRequestProcessor {
             limit,
             cursor,
             include_hidden,
+            model_provider: _,
         } = params;
         let presets = self
             .model_catalog
@@ -580,12 +597,27 @@ impl CatalogRequestProcessor {
                         config.config_layer_stack,
                     )
                     .with_plugin_skill_snapshots(plugin_skill_snapshots);
+                    let skills_input = match self
+                        .thread_manager
+                        .environment_manager()
+                        .default_environment_id()
+                    {
+                        Some(environment_id) => skills_input.with_environment_id(environment_id),
+                        None => skills_input,
+                    };
                     let snapshot = skills_request
                         .snapshot_for_cwd(&skills_input, force_reload, fs)
                         .await;
                     let outcome = snapshot.outcome();
                     let errors = errors_to_info(&outcome.errors);
-                    let skills = skills_to_info(&outcome.skills, &outcome.disabled_paths);
+                    let mut skills = skills_to_info(&outcome.skills, &outcome.disabled_paths);
+                    // The bundled directory is shared by projects with different features.
+                    if !config.features.enabled(Feature::ConfigTools) {
+                        skills.retain(|skill| {
+                            skill.scope != codex_app_server_protocol::SkillScope::System
+                                || skill.name != codex_skills::SETTINGS_SKILL_NAME
+                        });
+                    }
                     (
                         index,
                         codex_app_server_protocol::SkillsListEntry {

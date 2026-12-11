@@ -24,11 +24,12 @@ aggregate eviction owns retention, so thread deletion does not remove snapshots.
 Capture failures warn and omit the path without changing model-visible output.
 
 A thread may set `provider_model_catalog_json` to a model catalog for its
-selected provider. That thread resolves model metadata only from the catalog,
-through a session-owned static models manager from the provider's own factory;
-models that omit instructions use Codex's default instructions. A fork that
-omits its provider keeps the source thread's provider. A provider's
-`capabilities.web_search = false` withholds only the hosted web search tool.
+selected provider. Loading it fills upstream's per-thread `model_catalog`, so
+that thread resolves model metadata only from the catalog through its own
+provider's catalog factory; models that omit instructions use Codex's default
+instructions. A fork that omits its provider keeps the source thread's
+provider. A provider's `capabilities.web_search = false` withholds only the
+hosted web search tool.
 `thread/restart/recover` may carry `config` with only model provider definitions
 and `provider_model_catalog_json`, so a fenced replacement can recover a cold
 thread whose provider was defined for that thread. It applies only while loading
@@ -52,15 +53,15 @@ suspension preserves exact restart authority instead of turning interruption int
 `daemon/toolContext` resolves current local tool descendants from PID and process
 birth identity, without treating provider environment variables as authority.
 
-- `.gitignore`
 - `.gitignore.license`
+- `.gitignore`
 - `AGENTS.md`
-- `MODULE.bazel.lock`
 - `MODULE.bazel.lock.license`
+- `MODULE.bazel.lock`
 - `README.md`
 - `THIRD_PARTY_NOTICES.md`
-- `codex-rs/Cargo.lock`
 - `codex-rs/Cargo.lock.license`
+- `codex-rs/Cargo.lock`
 - `codex-rs/Cargo.toml`
 - `codex-rs/analytics/src/client.rs`
 - `codex-rs/analytics/src/client_product_tests.rs`
@@ -97,6 +98,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadRealtimeErrorNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadResumeResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadRevertResponse.json`
+- `codex-rs/app-server-protocol/schema/json/v2/ThreadSearchPartialNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadStartResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadStartedNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadTurnsListResponse.json`
@@ -104,10 +106,10 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server-protocol/schema/json/v2/TurnCompletedNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/TurnStartResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/TurnStartedNotification.json`
-- `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst`
 - `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst.license`
-- `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst`
+- `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst`
 - `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst.license`
+- `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst`
 - `codex-rs/app-server-protocol/schema/typescript/ClientRequest.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/DaemonToolContext.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/InputAcceptanceFact.ts`
@@ -138,6 +140,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server-protocol/src/protocol/thread_history.rs`
 - `codex-rs/app-server-protocol/src/protocol/thread_history_projection.rs`
 - `codex-rs/app-server-protocol/src/protocol/thread_history_projection_tests.rs`
+- `codex-rs/app-server-protocol/src/protocol/thread_history_tests.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/diagnostics.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/diagnostics_tests.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/item.rs`
@@ -185,6 +188,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server/src/request_processors/thread_read_state.rs`
 - `codex-rs/app-server/src/request_processors/token_usage_replay.rs`
 - `codex-rs/app-server/src/request_processors/tool_context_processor.rs`
+- `codex-rs/app-server/src/request_processors/turn_interrupt_tests.rs`
 - `codex-rs/app-server/src/request_processors/turn_processor.rs`
 - `codex-rs/app-server/src/resources.rs`
 - `codex-rs/app-server/src/resources_tests.rs`
@@ -194,6 +198,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server/src/thread_observation/text.rs`
 - `codex-rs/app-server/src/thread_observation/text_tests.rs`
 - `codex-rs/app-server/src/thread_state.rs`
+- `codex-rs/app-server/src/turn_metadata/cache_tests.rs`
 - `codex-rs/app-server/src/user_verification_auth.rs`
 - `codex-rs/app-server/src/user_verification_test_support.rs`
 - `codex-rs/app-server/tests/common/test_app_server.rs`
@@ -232,7 +237,6 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/cli/tests/app_server_daemon.rs`
 - `codex-rs/cli/tests/app_server_daemon/support.rs`
 - `codex-rs/cli/tests/queue.rs`
-- `codex-rs/cloud-tasks/src/lib.rs`
 - `codex-rs/codex-api/src/endpoint/realtime_websocket/methods.rs`
 - `codex-rs/codex-api/src/endpoint/realtime_websocket/protocol_frameless_bidi.rs`
 - `codex-rs/codex-api/src/endpoint/realtime_websocket/protocol_frameless_bidi_tests.rs`
@@ -244,8 +248,8 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/config/src/config_toml.rs`
 - `codex-rs/core-plugins/src/startup_sync.rs`
 - `codex-rs/core-plugins/src/startup_sync_tests.rs`
-- `codex-rs/core/Cargo.toml`
 - `codex-rs/core/Cargo.toml.license`
+- `codex-rs/core/Cargo.toml`
 - `codex-rs/core/config.schema.json`
 - `codex-rs/core/src/agent/control.rs`
 - `codex-rs/core/src/agent/control/api.rs`
@@ -261,7 +265,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/core/src/agent/history.rs`
 - `codex-rs/core/src/agent_communication.rs`
 - `codex-rs/core/src/client.rs`
-- `codex-rs/core/src/client_runtime_auth_tests.rs`
+- `codex-rs/core/src/client_tests.rs`
 - `codex-rs/core/src/codex_delegate.rs`
 - `codex-rs/core/src/codex_delegate_tests.rs`
 - `codex-rs/core/src/codex_thread.rs`
@@ -275,9 +279,11 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/core/src/lib.rs`
 - `codex-rs/core/src/realtime_conversation.rs`
 - `codex-rs/core/src/realtime_conversation/sideband.rs`
+- `codex-rs/core/src/realtime_conversation/transcript_tail.rs`
 - `codex-rs/core/src/realtime_conversation_tests.rs`
 - `codex-rs/core/src/realtime_history.rs`
 - `codex-rs/core/src/realtime_history_tests.rs`
+- `codex-rs/core/src/session/environment_attach.rs`
 - `codex-rs/core/src/session/extension_interruption_tests.rs`
 - `codex-rs/core/src/session/handlers.rs`
 - `codex-rs/core/src/session/input_acceptance.rs`
@@ -291,22 +297,24 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/core/src/session/mailbox_checkpoint_tests.rs`
 - `codex-rs/core/src/session/mod.rs`
 - `codex-rs/core/src/session/notification_tests.rs`
+- `codex-rs/core/src/session/patch_approval_tests.rs`
+- `codex-rs/core/src/session/prompts.rs`
 - `codex-rs/core/src/session/review.rs`
 - `codex-rs/core/src/session/rollout_reconstruction.rs`
-- `codex-rs/core/src/session/rollout_reconstruction_tests.rs`
 - `codex-rs/core/src/session/session.rs`
 - `codex-rs/core/src/session/step_activation_tests.rs`
 - `codex-rs/core/src/session/step_settings.rs`
 - `codex-rs/core/src/session/submission.rs`
-- `codex-rs/core/src/realtime_conversation/transcript_tail.rs`
 - `codex-rs/core/src/session/tests.rs`
 - `codex-rs/core/src/session/tests/guardian_tests.rs`
 - `codex-rs/core/src/session/thread_settings.rs`
 - `codex-rs/core/src/session/turn.rs`
+- `codex-rs/core/src/session/turn_context/prediction_source_tests.rs`
 - `codex-rs/core/src/session/turn_input.rs`
 - `codex-rs/core/src/session/turn_input_tests.rs`
 - `codex-rs/core/src/session/turn_start_mcp_tests.rs`
 - `codex-rs/core/src/session/turn_suspension.rs`
+- `codex-rs/core/src/session/worker_stop.rs`
 - `codex-rs/core/src/session/world_state.rs`
 - `codex-rs/core/src/shell_snapshot_tests.rs`
 - `codex-rs/core/src/state/session.rs`
@@ -328,6 +336,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/core/src/unified_exec/process_manager_tests.rs`
 - `codex-rs/core/tests/suite/abort_tasks.rs`
 - `codex-rs/core/tests/suite/agent_execution.rs`
+- `codex-rs/core/tests/suite/host_turn_admission.rs`
 - `codex-rs/core/tests/suite/input_acceptance.rs`
 - `codex-rs/core/tests/suite/mod.rs`
 - `codex-rs/core/tests/suite/model_switching.rs`
@@ -348,12 +357,14 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/exec/src/lib.rs`
 - `codex-rs/exec/tests/event_processor_with_json_output.rs`
 - `codex-rs/ext/guardian-v2/src/async_scorer/startup.rs`
+- `codex-rs/ext/guardian-v3/src/evidence.rs`
 - `codex-rs/ext/queue/tests/queue_service.rs`
 - `codex-rs/external-agent-migration/src/sessions/append.rs`
 - `codex-rs/external-agent-migration/src/sessions/export.rs`
 - `codex-rs/history/src/compaction_resume_metadata.rs`
 - `codex-rs/history/src/input_acceptance.rs`
 - `codex-rs/history/src/lib.rs`
+- `codex-rs/history/src/model_id_ordinals.rs`
 - `codex-rs/history/src/rollout_payload.rs`
 - `codex-rs/login/src/auth/manager.rs`
 - `codex-rs/login/tests/suite/auth_refresh.rs`
@@ -401,7 +412,6 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/state/thread_history_migrations/1000002_thread_observation_versions.sql`
 - `codex-rs/state/thread_history_migrations/1000003_legacy_projection_state.sql`
 - `codex-rs/state/thread_history_migrations/1000004_observation_lineage.sql`
-- `codex-rs/thread-manager-sample/src/main.rs`
 - `codex-rs/thread-store/BUILD.bazel`
 - `codex-rs/thread-store/Cargo.toml`
 - `codex-rs/thread-store/src/in_memory.rs`
@@ -419,6 +429,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/thread-store/src/local/revert_thread.rs`
 - `codex-rs/thread-store/src/local/revert_thread_tests.rs`
 - `codex-rs/thread-store/src/local/rollout_lineage.rs`
+- `codex-rs/thread-store/src/local/rollout_lineage/walk.rs`
 - `codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs`
 - `codex-rs/thread-store/src/local/rollout_migration/rollback_plan.rs`
 - `codex-rs/thread-store/src/local/rollout_migration/rollback_replay.rs`
@@ -427,8 +438,6 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/thread-store/src/local/thread_history.rs`
 - `codex-rs/thread-store/src/local/thread_history/read.rs`
 - `codex-rs/thread-store/src/local/thread_history/read_tests.rs`
-- `codex-rs/thread-store/src/local/thread_history/realtime.rs`
-- `codex-rs/thread-store/src/local/thread_history/search.rs`
 - `codex-rs/thread-store/src/local/thread_history/segment_paging.rs`
 - `codex-rs/thread-store/src/local/thread_history_materialization.rs`
 - `codex-rs/thread-store/src/local/thread_history_materialization_pipeline.rs`

@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
+use tokio::io::Lines;
 use tokio::process::Child;
 use tokio::process::ChildStdin;
 use tokio::process::ChildStdout;
@@ -157,7 +158,7 @@ pub struct TestAppServer {
     #[allow(dead_code)]
     process: Child,
     stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+    stdout: Lines<BufReader<ChildStdout>>,
     pending_messages: VecDeque<JSONRPCMessage>,
     auto_env: Option<TestEnv>,
     json_logs: JsonLogCapture,
@@ -170,7 +171,14 @@ pub struct TestAppServer {
 }
 
 pub const DEFAULT_CLIENT_NAME: &str = "codex-app-server-tests";
-pub const DISABLE_PLUGIN_STARTUP_TASKS_ARG: &str = "--disable-plugin-startup-tasks-for-tests";
+const DISABLE_PLUGIN_STARTUP_TASKS_ARG: &str = "--disable-plugin-startup-tasks-for-tests";
+pub const DEFAULT_APP_SERVER_TEST_ARGS: [&str; 5] = [
+    DISABLE_PLUGIN_STARTUP_TASKS_ARG,
+    "-c",
+    "features.tool_suggest=false",
+    "-c",
+    "features.recommended_plugins=false",
+];
 const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG";
 #[cfg(windows)]
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
@@ -186,7 +194,7 @@ impl TestAppServer {
             environment: TestAppServerEnvironment::Auto,
             program: None,
             env_overrides: Vec::new(),
-            args: vec![DISABLE_PLUGIN_STARTUP_TASKS_ARG.to_string()],
+            args: DEFAULT_APP_SERVER_TEST_ARGS.map(str::to_owned).into(),
             exec_server_delay: None,
             mock_chatgpt_backend: false,
         }
@@ -208,7 +216,7 @@ impl TestAppServer {
 
     /// Waits for output without consuming it, for transport backpressure tests.
     pub async fn peek_stdout(&mut self) -> std::io::Result<&[u8]> {
-        self.stdout.fill_buf().await
+        self.stdout.get_mut().fill_buf().await
     }
 
     /// Closes stdio and waits for app-server's graceful thread teardown to finish.
@@ -218,7 +226,7 @@ impl TestAppServer {
         let mut sink = tokio::io::sink();
         tokio::select! {
             status = self.process.wait() => status,
-            drained = tokio::io::copy(&mut self.stdout, &mut sink) => {
+            drained = tokio::io::copy(self.stdout.get_mut(), &mut sink) => {
                 drained?;
                 self.process.wait().await
             }
@@ -245,6 +253,11 @@ impl TestAppServer {
             cwd: selection.cwd.clone().into(),
             runtime_workspace_roots: None,
         })
+    }
+
+    /// Waits for a substring in the child's captured stderr, including plain-text warnings.
+    pub async fn wait_for_stderr_line(&self, text: &str, timeout: Duration) -> anyhow::Result<()> {
+        self.json_logs.wait_for_stderr_line(text, timeout).await
     }
 
     /// Waits up to `timeout` for a JSON stderr event whose structured `event.name` field matches.
@@ -328,7 +341,8 @@ impl TestAppServer {
             .stdout
             .take()
             .ok_or_else(|| anyhow::format_err!("mcp should have stdout fd"))?;
-        let stdout = BufReader::new(stdout);
+        // Keep partially read messages across cancelled notification waits.
+        let stdout = BufReader::new(stdout).lines();
 
         // Forward child's stderr to our stderr so failures are visible even
         // when stdout/stderr are captured by the test harness.
@@ -1674,7 +1688,7 @@ impl TestAppServer {
         .await
     }
 
-    async fn send_jsonrpc_message(&mut self, message: JSONRPCMessage) -> anyhow::Result<()> {
+    pub async fn send_jsonrpc_message(&mut self, message: JSONRPCMessage) -> anyhow::Result<()> {
         eprintln!("writing message to stdin: {message:?}");
         let Some(stdin) = self.stdin.as_mut() else {
             anyhow::bail!("mcp stdin closed");
@@ -1687,8 +1701,11 @@ impl TestAppServer {
     }
 
     async fn read_jsonrpc_message(&mut self) -> anyhow::Result<JSONRPCMessage> {
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).await?;
+        let line = self
+            .stdout
+            .next_line()
+            .await?
+            .context("app-server closed stdout while waiting for a JSON-RPC message")?;
         let message = serde_json::from_str::<JSONRPCMessage>(&line)?;
         eprintln!("read message from stdout: {message:?}");
         Ok(message)
@@ -1777,6 +1794,20 @@ impl TestAppServer {
             unreachable!("expected JSONRPCMessage::Notification, got {message:?}");
         };
         Ok(notification)
+    }
+
+    /// Only a timeout counts as silence. Propagate transport and decoding errors.
+    pub async fn assert_no_notification(
+        &mut self,
+        method: &str,
+        wait: Duration,
+    ) -> anyhow::Result<()> {
+        match tokio::time::timeout(wait, self.read_stream_until_notification_message(method)).await
+        {
+            Err(_) => Ok(()),
+            Ok(Err(err)) => Err(err),
+            Ok(Ok(_)) => anyhow::bail!("unexpected `{method}` notification within {wait:?}"),
+        }
     }
 
     /// Reads and deserializes the parameters of the next matching notification.
@@ -1992,7 +2023,8 @@ impl TestAppServerBuilder {
 
     /// Builds a server and completes its standard initialization handshake.
     pub async fn build_initialized(self) -> anyhow::Result<TestAppServer> {
-        self.build_initialized_with_timeout(DEFAULT_REQUEST_TIMEOUT)
+        // The first handshake includes cold subprocess startup on the CI runner.
+        self.build_initialized_with_timeout(Duration::from_secs(60))
             .await
     }
 
@@ -2242,3 +2274,7 @@ impl Drop for TestAppServer {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "test_app_server_tests.rs"]
+mod tests;

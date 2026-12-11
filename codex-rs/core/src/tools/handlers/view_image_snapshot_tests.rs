@@ -6,7 +6,7 @@ use std::time::UNIX_EPOCH;
 
 fn image(byte: u8) -> EncodedImage {
     EncodedImage {
-        bytes: Arc::from([byte]),
+        bytes: Arc::new(vec![byte]),
         mime: "image/png".to_string(),
         source_width: 1,
         source_height: 1,

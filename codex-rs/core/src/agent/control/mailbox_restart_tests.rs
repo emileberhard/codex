@@ -310,6 +310,7 @@ async fn v2_api_queue_only_preserves_lazy_recipient() {
             input: AgentInput::Message {
                 message: AgentMessage::Plaintext("native API caller".into()),
                 mode: MessageDeliveryMode::QueueOnly,
+                source_tool_call_id: None,
             },
             start_options: TurnStartOptions::default(),
         })
@@ -567,7 +568,7 @@ async fn v2_turn_submission_refuses_unresolved_mail_checkpoint(idle_only: bool) 
         .checkpoint_mailbox_for_eviction(&mut admission)
         .await
         .expect_err("failed native checkpoint");
-    let request = codex_protocol::turn_input::TurnInputRequest::user_input(text_input(
+    let request = codex_protocol::turn_input::TurnInputRequest::user_input(client_text_input(
         "explicit input must not disappear",
     ));
     let refused = if idle_only {
@@ -604,9 +605,9 @@ async fn v2_turn_submission_refuses_unresolved_mail_checkpoint(idle_only: bool) 
         ]),
     )
     .await;
-    let retry_request = codex_protocol::turn_input::TurnInputRequest::user_input(text_input(
-        "explicit input must not disappear",
-    ));
+    let retry_request = codex_protocol::turn_input::TurnInputRequest::user_input(
+        client_text_input("explicit input must not disappear"),
+    );
     let turn_id = if idle_only {
         match fixture
             .child
@@ -697,7 +698,9 @@ async fn v2_turn_submission_retains_residency_after_waiter_cancellation() {
         .await
         .expect_err("pending checkpoint");
     let mut submission = Box::pin(fixture.child.start_or_steer_turn(
-        codex_protocol::turn_input::TurnInputRequest::user_input(text_input("cancelled waiter")),
+        codex_protocol::turn_input::TurnInputRequest::user_input(client_text_input(
+            "cancelled waiter",
+        )),
     ));
     assert!(futures::poll!(submission.as_mut()).is_pending());
     assert!(
@@ -732,4 +735,11 @@ async fn v2_turn_submission_retains_residency_after_waiter_cancellation() {
         .expect("repair retained mail");
     writer.shutdown().await.expect("close writer");
     stop(&fixture.harness.manager).await;
+}
+
+fn client_text_input(text: &str) -> Vec<codex_protocol::user_input::UserInput> {
+    vec![codex_protocol::user_input::UserInput::Text {
+        text: text.to_string(),
+        text_elements: Vec::new(),
+    }]
 }

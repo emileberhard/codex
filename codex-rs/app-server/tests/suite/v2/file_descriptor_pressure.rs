@@ -146,6 +146,7 @@ async fn app_server_keeps_working_above_256_fds_and_releases_named_helpers() -> 
                 tool: TEST_TOOL_NAME.to_string(),
                 arguments: Some(json!({"message": "fd pressure"})),
                 meta: None,
+                environment_id: None,
             },
         })
         .await?;
@@ -182,6 +183,7 @@ async fn app_server_keeps_working_above_256_fds_and_releases_named_helpers() -> 
                 cursor: None,
                 limit: None,
                 sort_direction: None,
+                defer_output: None,
             },
         })
         .await?;

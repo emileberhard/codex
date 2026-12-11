@@ -32,18 +32,20 @@ pub(super) fn latest_restart_recovery_settings(
                     latest_settings_snapshot(previous_history),
                 ))
             }
-            RolloutItem::EventMsg(EventMsg::ThreadSettingsApplied(event)) => {
-                Some(settings_from_snapshot(&event.thread_settings))
-            }
+            RolloutItem::EventMsg {
+                event: EventMsg::ThreadSettingsApplied(event),
+                ..
+            } => Some(settings_from_snapshot(&event.thread_settings)),
             _ => None,
         })
 }
 
 fn latest_settings_snapshot(history: &[RolloutItem]) -> Option<&ThreadSettingsSnapshot> {
     history.iter().rev().find_map(|item| match item {
-        RolloutItem::EventMsg(EventMsg::ThreadSettingsApplied(event)) => {
-            Some(&event.thread_settings)
-        }
+        RolloutItem::EventMsg {
+            event: EventMsg::ThreadSettingsApplied(event),
+            ..
+        } => Some(&event.thread_settings),
         _ => None,
     })
 }
@@ -51,9 +53,10 @@ fn latest_settings_snapshot(history: &[RolloutItem]) -> Option<&ThreadSettingsSn
 fn latest_approvals_reviewer(history: &[RolloutItem]) -> Option<ApprovalsReviewer> {
     history.iter().rev().find_map(|item| match item {
         RolloutItem::TurnContext(turn_context) => turn_context.approvals_reviewer,
-        RolloutItem::EventMsg(EventMsg::ThreadSettingsApplied(event)) => {
-            Some(event.thread_settings.approvals_reviewer)
-        }
+        RolloutItem::EventMsg {
+            event: EventMsg::ThreadSettingsApplied(event),
+            ..
+        } => Some(event.thread_settings.approvals_reviewer),
         _ => None,
     })
 }
@@ -91,7 +94,7 @@ fn settings_from_turn_context(
             approvals_reviewer: turn_context
                 .approvals_reviewer
                 .or(previous_approvals_reviewer),
-            permission_profile: Some(turn_context.permission_profile()),
+            permission_profile: Some(turn_context.permission_profile.clone()),
             active_permission_profile: turn_context.active_permission_profile.clone(),
             model: Some(turn_context.model.clone()),
             effort: Some(turn_context.effort.clone()),

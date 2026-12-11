@@ -26,7 +26,7 @@ use super::connection_handling_websocket::connect_websocket;
 use super::connection_handling_websocket::read_jsonrpc_message;
 use super::connection_handling_websocket::read_response_for_id;
 use super::connection_handling_websocket::send_request;
-use super::connection_handling_websocket::spawn_websocket_server_with_args;
+use super::connection_handling_websocket::spawn_websocket_server_with_env;
 
 #[test_case("connected"; "only_the_login_connection_can_answer")]
 #[test_case("disconnected"; "a_missing_owner_fails_without_broadcast")]
@@ -85,11 +85,11 @@ async fn external_auth_refresh_connection_ownership(owner_state: &str) -> Result
     )?;
     write_models_cache(home.path()).await?;
     let home_string = home.path().to_string_lossy().to_string();
-    let (mut process, address) = spawn_websocket_server_with_args(
+    let (mut process, address) = spawn_websocket_server_with_env(
         home.path(),
         "ws://127.0.0.1:0",
         &[],
-        &[("HOME", &home_string)],
+        &[("HOME", std::ffi::OsStr::new(&home_string))],
     )
     .await?;
     let mut owner = connect_websocket(address).await?;

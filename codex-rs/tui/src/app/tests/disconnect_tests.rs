@@ -17,14 +17,24 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
+pub(super) fn normalize_reconnect_status(popup: &str) -> String {
+    let status =
+        regex_lite::Regex::new(r"(?m)^[•◦] (Reconnecting to server…) \([\dhms ]+\)").unwrap();
+    normalize_snapshot_paths(status.replace(popup, "• ${1} (<elapsed>)").into_owned())
+}
+
 #[tokio::test]
 async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()> {
     let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
     let id = ThreadId::new();
-    app.active_thread_id = Some(id);
+    app.bind_thread_view(Some(id));
     app.primary_thread_id = Some(id);
-    app.chat_widget
-        .handle_thread_session(test_thread_session(id, app.config.cwd.to_path_buf()));
+    app.configure_test_thread(id);
+    app.ensure_thread_channel(id)
+        .store
+        .lock()
+        .await
+        .set_active_turn_id("finished".into());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = crate::resolve_remote_addr(&format!("ws://{}", listener.local_addr()?))?;
     app.app_server_target = AppServerTarget::Remote {
@@ -32,8 +42,21 @@ async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()>
     };
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
+        let mut steered_message = None;
         serve_reconnect_requests(tokio_tungstenite::accept_async(stream).await?, |request| {
+            let params = request.params.unwrap();
+            let message_id = params["clientUserMessageId"]
+                .as_str()
+                .expect("submission ID");
+            if request.method == "turn/steer" {
+                assert_eq!(params["expectedTurnId"], "finished");
+                steered_message = Some(message_id.to_owned());
+                return std::future::ready(Some(
+                    json!({"error": {"code": -32600, "message": "no active turn to steer"}}),
+                ));
+            }
             assert_eq!(request.method, "turn/start");
+            assert_eq!(steered_message.as_deref(), Some(message_id));
             std::future::ready(None)
         })
         .await
@@ -127,7 +150,7 @@ async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()>
                     .unwrap()
                     .display_lines(/*width*/ 80)
             ),
-            render_bottom_popup(&app.chat_widget, /*width*/ 80)
+            normalize_reconnect_status(&render_bottom_popup(&app.chat_widget, /*width*/ 80))
         )
     );
     let mut keymap = codex_config::types::TuiKeymap::default();
@@ -151,7 +174,12 @@ async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()>
         app.chat_widget.composer_text_with_pending(),
         "queued before disconnect"
     );
-    assert!(!app.chat_widget.has_queued_follow_up_messages());
+    assert_eq!(app.chat_widget.queued_user_message_texts(), ["only once"]);
+    assert!(
+        app.chat_widget
+            .capture_thread_input_state()
+            .is_some_and(|input| input.has_unconfirmed_messages())
+    );
     let paste = "copied text ".repeat(/*n*/ 92);
     app.handle_tui_event(&mut tui, &mut session, TuiEvent::Paste(paste.clone()))
         .await?;
@@ -191,9 +219,19 @@ async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()>
             AppRunControl::Exit(ExitReason::UserRequested)
         ));
     }
-    for command in ["/exit", "/quit"] {
+    for command in ["/exit", "/quit", "/q"] {
         app.chat_widget
             .restore_user_message_to_composer(command.into());
+        if command == "/q" {
+            app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Enter.into()))
+                .await?;
+            assert!(
+                !std::iter::from_fn(|| events.try_recv().ok())
+                    .any(|e| matches!(e, AppEvent::Exit(_)))
+            );
+            app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Down.into()))
+                .await?;
+        }
         app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Enter.into()))
             .await?;
         let exit = std::iter::from_fn(|| events.try_recv().ok())
@@ -205,7 +243,10 @@ async fn lost_mutation_reply_preserves_work_without_resubmitting() -> Result<()>
         ));
     }
     session.shutdown().await?;
-    assert_eq!(server.await??, vec!["initialize", "turn/start"]);
+    assert_eq!(
+        server.await??,
+        vec!["initialize", "turn/steer", "turn/start"]
+    );
     Ok(())
 }
 
@@ -276,6 +317,8 @@ async fn disconnected_config_panel_keeps_input() -> Result<()> {
 
     app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Enter.into()))
         .await?;
+    let refresh = events.try_recv()?;
+    assert!(matches!(refresh, AppEvent::RefreshConfigReasoningSummary));
     assert!(app.chat_widget.has_active_view());
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:9")?,
@@ -341,9 +384,8 @@ async fn disconnected_config_panel_keeps_input() -> Result<()> {
 async fn remote_disconnect_retires_voice_before_reconnecting() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let thread_id = ThreadId::new();
-    app.active_thread_id = Some(thread_id);
-    app.chat_widget
-        .handle_thread_session_quiet(test_thread_session(thread_id, app.config.cwd.to_path_buf()));
+    app.bind_thread_view(Some(thread_id));
+    app.configure_test_thread_quiet(thread_id);
     app.app_server_target = AppServerTarget::Remote {
         endpoint: crate::resolve_remote_addr("ws://127.0.0.1:9")?,
     };
@@ -354,7 +396,7 @@ async fn remote_disconnect_retires_voice_before_reconnecting() -> Result<()> {
 
     let (replacement, _, _, _) = make_chatwidget_manual_with_sender().await;
     app.replace_chat_widget(replacement);
-    app.active_thread_id = None;
+    app.bind_thread_view(/*thread_id*/ None);
     let (mut session, _, proxy) =
         super::session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
     proxy.abort();
@@ -367,7 +409,7 @@ async fn remote_disconnect_retires_voice_before_reconnecting() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        (app.voice_owner_thread_id(), app.active_thread_id),
+        (app.voice_owner_thread_id(), app.active_thread_id()),
         (None, None)
     );
     assert_eq!(
@@ -409,10 +451,13 @@ where
             "account/read" => {
                 Some(json!({"result": {"account": null, "requiresOpenaiAuth": false}}))
             }
+            "modelProvider/list" => {
+                Some(json!({"error": {"code": -32601, "message": "Method not found"}}))
+            }
             "model/list" => Some(json!({"result": {"data": [], "nextCursor": null}})),
             "collaborationMode/list" => Some(json!({"result": {"data": []}})),
             "configRequirements/read" => Some(json!({"result": {"requirements": null}})),
-            "config/read" => Some(json!({"error": {"code": -32601, "message": "unsupported"}})),
+            "config/read" => Some(json!({"result": {"config": {}, "origins": {}, "layers": []}})),
             _ => respond(request).await,
         };
         let Some(mut response) = response else {
@@ -475,10 +520,15 @@ async fn lost_initial_thread_reply_keeps_startup_draft_offline() -> Result<()> {
             )
             .await;
         }
+        let backend_id = session.backend_id();
         app.handle_event(
             &mut tui,
             &mut session,
-            AppEvent::StartupThreadStarted { result },
+            AppEvent::StartupThreadStarted {
+                backend_id,
+                result,
+                cloud_environment: None,
+            },
         )
         .await?;
         assert!(app.reconnect.offline);
@@ -590,14 +640,9 @@ async fn rejected_initial_thread_start_reconnects_and_submits_prompt_once() -> R
             TuiEvent::Paste("startup draft".into()),
         )
         .await?;
-        let reconnect_status =
-            regex_lite::Regex::new(r"^[•◦] (Reconnecting to server… )\([\dhms ]+\)")?;
         assert_snapshot!(
             "rejected_startup_reconnecting",
-            reconnect_status.replace(
-                &render_bottom_popup(&app.chat_widget, /*width*/ 80),
-                "• ${1}(<elapsed>)",
-            )
+            normalize_reconnect_status(&render_bottom_popup(&app.chat_widget, /*width*/ 80))
         );
 
         let mut launch_choices = crate::app_server_session::StartupLaunchChoices::default();

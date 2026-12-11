@@ -93,6 +93,7 @@ async fn prepared_restart_rejects_turns_and_durable_queue_adds_until_cancelled()
                 text_elements: Vec::new(),
             }],
             client_user_message_id: "restart-fence-queue-probe".to_string(),
+            responsesapi_client_metadata: None,
         })?),
     )
     .await?;

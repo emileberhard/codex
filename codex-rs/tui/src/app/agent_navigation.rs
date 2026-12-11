@@ -24,6 +24,7 @@ use crate::multi_agents::SubAgentActivityDisplay;
 use crate::multi_agents::format_agent_picker_item_name;
 use crate::multi_agents::next_agent_shortcut;
 use crate::multi_agents::previous_agent_shortcut;
+use codex_app_server_protocol::ServerNotification;
 use codex_protocol::ThreadId;
 use ratatui::text::Span;
 use std::collections::HashMap;
@@ -43,18 +44,24 @@ use uuid::Uuid;
 pub(crate) struct AgentNavigationState {
     /// Latest picker metadata for each tracked thread id.
     threads: HashMap<ThreadId, AgentPickerThreadEntry>,
-    /// Stable first-seen traversal order for picker rows and keyboard cycling.
+    /// First-seen order for keyboard cycling. The picker groups waiting threads first.
     order: Vec<ThreadId>,
     /// Threads with observed terminal liveness that must not be revived by delayed activity.
     stopped_threads: HashSet<ThreadId>,
     /// Spawned child threads whose instructions are owned by their parent agent.
     parent_owned_threads: HashSet<ThreadId>,
     picker_excluded_threads: HashSet<ThreadId>,
+    /// Inactive threads with an approval outstanding in their event store.
+    pub(super) pending_approvals: HashSet<ThreadId>,
+    /// Thread IDs in the currently rendered picker, so a refresh can restore its cursor by ID.
+    pub(super) picker_row_ids: Vec<ThreadId>,
     /// Coalesces root refreshes while rejecting replies from a previous session.
     pub(super) picker_refresh: Option<AgentPickerRefreshState>,
+    /// Ancestry discovery is queued or needed for a child observed while parked.
+    pub(super) needs_discovery: bool,
 }
 
-/// Direction of keyboard traversal through the stable picker order.
+/// Direction of keyboard traversal through the first-seen order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AgentNavigationDirection {
     /// Move toward the entry that was seen earlier in spawn order, wrapping at the front.
@@ -69,9 +76,19 @@ pub(super) enum AgentPickerThreadVisibility {
     Hidden,
 }
 
+impl AgentPickerThreadVisibility {
+    pub(super) fn for_notification(notification: &ServerNotification) -> Option<Self> {
+        match notification {
+            ServerNotification::ThreadArchived(_) => Some(Self::Hidden),
+            ServerNotification::ThreadUnarchived(_) => Some(Self::Visible),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct AgentPickerRefreshState {
-    root: ThreadId,
+    pub(super) root: ThreadId,
     request_id: Uuid,
     pub(super) visibility_changed_threads: HashSet<ThreadId>,
     pub(super) follow_up_requested: bool,
@@ -87,6 +104,7 @@ impl AgentNavigationState {
             return None;
         }
         let request_id = Uuid::new_v4();
+        self.needs_discovery = false;
         self.picker_refresh = Some(AgentPickerRefreshState {
             root: thread_id,
             request_id,
@@ -268,7 +286,10 @@ impl AgentNavigationState {
         self.stopped_threads.clear();
         self.parent_owned_threads.clear();
         self.picker_excluded_threads.clear();
+        self.pending_approvals.clear();
+        self.picker_row_ids.clear();
         self.picker_refresh = None;
+        self.needs_discovery = false;
     }
 
     /// Removes a tracked thread entirely from picker metadata and traversal order.
@@ -315,6 +336,12 @@ impl AgentNavigationState {
             .collect()
     }
 
+    pub(super) fn pending_approval_threads(&self) -> impl Iterator<Item = ThreadId> + '_ {
+        self.order.iter().copied().filter(|id| {
+            self.pending_approvals.contains(id) && !self.picker_excluded_threads.contains(id)
+        })
+    }
+
     pub(crate) fn set_picker_thread_visibility(
         &mut self,
         thread_id: ThreadId,
@@ -324,6 +351,7 @@ impl AgentNavigationState {
         match visibility {
             AgentPickerThreadVisibility::Visible => self.picker_excluded_threads.remove(&thread_id),
             AgentPickerThreadVisibility::Hidden => {
+                self.mark_stopped(thread_id);
                 track_hidden && self.picker_excluded_threads.insert(thread_id)
             }
         };
@@ -353,7 +381,7 @@ impl AgentNavigationState {
             .collect()
     }
 
-    /// Returns tracked thread ids in the same stable order used by the picker.
+    /// Returns tracked thread ids in first-seen order.
     pub(crate) fn tracked_thread_ids(&self) -> Vec<ThreadId> {
         self.ordered_threads()
             .into_iter()

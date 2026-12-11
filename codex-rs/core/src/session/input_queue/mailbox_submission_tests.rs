@@ -1,9 +1,11 @@
 // Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use super::*;
 use crate::session::tests::make_session_and_context;
+use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::turn_input::TurnInputMode;
 use codex_protocol::turn_input::TurnInputRequest;
+use codex_user_input::ResolvedUserInput;
 use futures::FutureExt;
 use pretty_assertions::assert_eq;
 
@@ -34,7 +36,7 @@ async fn submission_refuses_checkpoint_failure_while_mailbox_drain_waits() {
     assert!(checkpoint.as_mut().now_or_never().is_none());
     let mut submission = Box::pin(crate::session::turn_input::handle(
         &session,
-        TurnInputRequest::user_input(vec![UserInput::Text {
+        TurnInputRequest::user_input(vec![ResolvedUserInput::Text {
             text: "explicit concurrent input".into(),
             text_elements: Vec::new(),
         }]),
@@ -58,7 +60,7 @@ async fn submission_refuses_checkpoint_failure_while_mailbox_drain_waits() {
     assert!(session.input_queue.has_pending_mailbox_items().await);
     let active = ActiveTurn::default();
     let steer = TurnInput::UserInput {
-        content: vec![UserInput::Text {
+        content: vec![ResolvedUserInput::Text {
             text: "already accepted steer".into(),
             text_elements: Vec::new(),
         }],
@@ -86,6 +88,6 @@ async fn submission_refuses_checkpoint_failure_while_mailbox_drain_waits() {
             .input_queue
             .take_pending_input_for_turn_state(active.turn_state.as_ref())
             .await,
-        vec![steer]
+        vec![InputQueueEntry::from(steer)]
     );
 }

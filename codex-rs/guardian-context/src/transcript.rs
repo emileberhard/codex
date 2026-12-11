@@ -1,19 +1,19 @@
-//! Collects bounded conversation evidence before consumer-specific rendering.
+//! Collects original conversation evidence before consumer-specific preparation.
 //!
 //! Both Guardian consumers receive the same role and tool-source attribution,
 //! with generated compaction summaries attributed to the assistant, complete user
-//! messages and capped non-user entries, with sync entry caps deferred to request preparation. Resolved context profiles
+//! messages. Registry collection preserves originals for both consumers; resolved profiles
 //! apply aggregate retention after the host selects its full/delta slice. Tool outputs with a
 //! call ID retain their generic label when the call is unavailable. Outputs
 //! without a call ID require an explicit name.
 
 use codex_history::RetainedContextEntry;
-use codex_protocol::protocol::TruncationPolicy;
 use std::collections::HashMap;
 
 use codex_protocol::mcp::is_node_repl_backed_tool;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ReasoningItemContent;
 use codex_protocol::models::ReasoningItemReasoningSummary;
@@ -32,11 +32,14 @@ use crate::SectionHistory;
 use crate::SectionInput;
 use crate::SectionScope;
 use crate::TranscriptContent;
-use crate::truncate_text;
+use crate::audio_transcripts::collect_audio_transcript;
 
 pub(crate) const TRANSCRIPT_OMISSION_NOTICE: &str = "Some conversation entries were omitted.";
 
-/// Trusted developer marker that preserves an explicit manual action approval.
+/// Content kind for the harness record of an explicit manual action approval.
+pub const MANUAL_APPROVAL_CONTENT_KIND: &str = "guardian.approved_action";
+
+/// Opening text of a rendered manual action approval.
 pub const MANUAL_APPROVAL_DEVELOPER_PREFIX: &str =
     "The user has manually approved a specific action that was previously `Rejected`.";
 
@@ -65,6 +68,8 @@ pub struct ConversationTranscriptOptions {
     /// Preserve calls in this MAv2 namespace for synchronous backend decryption.
     /// `None` keeps the existing text transcript; `functions` selects the default namespace.
     pub native_multi_agent_namespace: Option<String>,
+    /// Distinguish the pending native agent action from historical tool calls.
+    pub frame_native_agent_actions: bool,
 }
 
 impl Default for ConversationTranscriptOptions {
@@ -74,6 +79,7 @@ impl Default for ConversationTranscriptOptions {
             include_tool_outputs: true,
             include_reasoning: false,
             native_multi_agent_namespace: None,
+            frame_native_agent_actions: false,
         }
     }
 }
@@ -81,7 +87,7 @@ impl Default for ConversationTranscriptOptions {
 /// Per-entry caps resolved by the caller for the current review.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TranscriptEntryLimits {
-    /// Cap for assistant and plaintext reasoning entries; user and manual approvals stay complete.
+    /// Profile cap for assistant and plaintext reasoning; user/approval policy is applied separately.
     pub message_tokens: usize,
     /// Cap for tool calls and ordinary tool outputs.
     pub tool_tokens: usize,
@@ -109,7 +115,7 @@ pub struct TranscriptRetentionConfig {
 pub struct ConversationTranscriptConfig {
     /// Evidence sources to include in this request.
     pub options: ConversationTranscriptOptions,
-    /// Per-entry limits applied before accumulating transcript text.
+    /// Request-time entry limits applied during preparation.
     pub entry_limits: TranscriptEntryLimits,
 }
 
@@ -123,63 +129,74 @@ impl SectionContributor for ConversationTranscriptSection {
     }
 
     fn contribute(&self, input: &SectionInput<'_>) -> Result<Option<ContextSection>, SectionError> {
-        let proposed_call_id = if let Some(PlannedAction {
-            kind: PlannedActionKind::ToolCall(call),
-            ..
-        }) = input.planned_action
-            && let ResponseItem::FunctionCall { call_id, .. } = call.as_ref()
-        {
-            Some(call_id.as_str())
-        } else {
-            None
+        let proposed_call_id = match input.planned_action.and_then(PlannedAction::native_call) {
+            Some(ResponseItem::FunctionCall { call_id, .. }) => Some(call_id.as_str()),
+            _ => None,
+        };
+        let enclosing_invocation_id = match input.planned_action.map(|action| &action.kind) {
+            Some(PlannedActionKind::Nested {
+                enclosing_invocation_id,
+                ..
+            }) => Some(enclosing_invocation_id.as_str()),
+            _ => None,
         };
         Ok(Some(ContextSection::ConversationTranscript {
             items: collect_transcript_for_review(
                 input.history,
                 input.transcript,
-                input.target,
                 proposed_call_id,
+                enclosing_invocation_id,
+                input.is_selected_exec_output,
             ),
         }))
     }
 }
 
-/// Extracts bounded transcript entries without composing other context sections.
+/// Extracts original transcript entries without composing other context sections.
 ///
-/// Entries preserve conversation order and role/tool attribution. Non-user
-/// limits apply during collection; context profiles own aggregate retention.
+/// Entries preserve conversation order and role/tool attribution. Context
+/// preparation applies entry limits and aggregate retention.
 pub fn collect_transcript(
     history: &dyn SectionHistory,
     config: &ConversationTranscriptConfig,
 ) -> Vec<ConversationTranscriptEntry> {
-    collect_transcript_for_target(history, config, crate::ContextTarget::Async)
-}
-
-fn collect_transcript_for_target(
-    history: &dyn SectionHistory,
-    config: &ConversationTranscriptConfig,
-    target: crate::ContextTarget,
-) -> Vec<ConversationTranscriptEntry> {
-    collect_transcript_for_review(history, config, target, /*proposed_call_id*/ None)
+    collect_transcript_for_review(
+        history, config, /*proposed_call_id*/ None, /*enclosing_invocation_id*/ None,
+        /*is_selected_exec_output*/ None,
+    )
 }
 
 fn collect_transcript_for_review(
     history: &dyn SectionHistory,
     config: &ConversationTranscriptConfig,
-    target: crate::ContextTarget,
     proposed_call_id: Option<&str>,
+    enclosing_invocation_id: Option<&str>,
+    is_selected_exec_output: Option<&crate::SelectedExecOutputPredicate<'_>>,
 ) -> Vec<ConversationTranscriptEntry> {
     let mut entries = Vec::new();
+    let mut enclosing_invocation_entry = None;
+    let mut enclosing_invocations = 0;
     let mut tool_names_by_call_id = HashMap::new();
-    let mut heartbeat_references = crate::preparation::HeartbeatReferences::default();
     // Positional legacy labels cannot establish reusable delivery proof, including
     // through transcript copies. The separate retained section stays authoritative.
     let retained_context = history
         .retained_context()
         .filter(|context| !crate::retained_instructions::has_legacy_order(context));
 
-    for (item, mut source) in history.items_with_sources() {
-        let (kind, mut text) = match item {
+    for (item, source, metadata) in history.items_with_sources() {
+        entries.extend(
+            history
+                .audio_transcripts_for(item, metadata)
+                .filter_map(|transcript| collect_audio_transcript(transcript, &config.options)),
+        );
+        let is_enclosing_call = matches!(
+            item,
+            ResponseItem::FunctionCall { call_id, .. }
+            | ResponseItem::CustomToolCall { call_id, .. }
+                if enclosing_invocation_id == Some(call_id.as_str())
+        );
+        enclosing_invocations += usize::from(is_enclosing_call);
+        let (kind, text) = match item {
             ResponseItem::Message {
                 role,
                 content,
@@ -189,10 +206,29 @@ fn collect_transcript_for_review(
             } => {
                 let text = content
                     .iter()
-                    .filter_map(|item| match item {
+                    .enumerate()
+                    .filter_map(|(index, item)| match item {
                         ContentItem::InputText { text } | ContentItem::OutputText { text, .. }
                             if !text.is_empty() =>
                         {
+                            // Check each approval part before joining developer text.
+                            if role == "developer" {
+                                let metadata =
+                                    internal_chat_message_metadata_passthrough.as_ref()?;
+                                let kinds = metadata.content_item_kinds.as_ref()?;
+                                let sources = metadata.content_item_metadata.as_ref()?;
+                                if !text.starts_with(MANUAL_APPROVAL_DEVELOPER_PREFIX)
+                                    || kinds.len() != content.len()
+                                    || sources.len() != content.len()
+                                    || kinds[index].as_str() != MANUAL_APPROVAL_CONTENT_KIND
+                                    || !matches!(
+                                        sources[index].provenance,
+                                        ContentItemProvenance::Harness { hook: false }
+                                    )
+                                {
+                                    return None;
+                                }
+                            }
                             Some(text.as_str())
                         }
                         ContentItem::InputText { .. }
@@ -216,9 +252,7 @@ fn collect_transcript_for_review(
                         ConversationTranscriptEntryKind::Assistant
                     }
                     "user" => ConversationTranscriptEntryKind::User,
-                    "developer" if text.starts_with(MANUAL_APPROVAL_DEVELOPER_PREFIX) => {
-                        ConversationTranscriptEntryKind::Developer
-                    }
+                    "developer" => ConversationTranscriptEntryKind::Developer,
                     "assistant"
                         if matches!(
                             phase,
@@ -239,26 +273,12 @@ fn collect_transcript_for_review(
                     .iter()
                     .any(|part| matches!(part, AgentMessageInputContent::EncryptedContent { .. }))
                 {
-                    // Ciphertext cannot be truncated. Keep the complete native item, or
-                    // an explicit omission at the same cursor position. Serialized bytes
-                    // conservatively charge the encrypted payload to the message budget.
+                    // Preserve ciphertext whole; preparation charges serialized bytes
+                    // and decides whether it fits the request's entry limits.
                     let bytes = crate::budget::ByteCount::item(item);
-                    let content = if target == crate::ContextTarget::Sync {
-                        TranscriptContent::NativeMessage(Box::new(item.clone()))
-                    } else {
-                        let limit = codex_protocol::protocol::TruncationPolicy::Tokens(
-                            config.entry_limits.message_tokens,
-                        )
-                        .byte_budget();
-                        if bytes <= limit {
-                            TranscriptContent::NativeMessage(Box::new(item.clone()))
-                        } else {
-                            TranscriptContent::Text(TRANSCRIPT_OMISSION_NOTICE.to_owned())
-                        }
-                    };
                     entries.push(ConversationTranscriptEntry {
                         kind: ConversationTranscriptEntryKind::Assistant,
-                        content,
+                        content: TranscriptContent::NativeMessage(Box::new(item.clone())),
                         original_bytes: bytes,
                         retained_source: None,
                     });
@@ -279,7 +299,11 @@ fn collect_transcript_for_review(
             {
                 (
                     ConversationTranscriptEntryKind::ToolCall(format!("tool {name} call")),
-                    TRANSCRIPT_OMISSION_NOTICE.to_owned(),
+                    if config.options.frame_native_agent_actions {
+                        "See the current approval request.".to_owned()
+                    } else {
+                        TRANSCRIPT_OMISSION_NOTICE.to_owned()
+                    },
                 )
             }
             ResponseItem::FunctionCall {
@@ -316,18 +340,16 @@ fn collect_transcript_for_review(
                         })
                     && matches!(
                         name.as_str(),
-                        "spawn_agent" | "send_message" | "followup_task" | "interrupt_agent"
+                        "spawn_agent"
+                            | "send_message"
+                            | "followup_task"
+                            | "interrupt_agent"
+                            | "stop_agent"
                     )
                 {
                     entries.push(ConversationTranscriptEntry {
                         kind,
-                        content: if crate::estimate_input_tokens(item)
-                            <= config.entry_limits.tool_tokens.min(9_000)
-                        {
-                            TranscriptContent::NativeMessage(Box::new(item.clone()))
-                        } else {
-                            TranscriptContent::Text(TRANSCRIPT_OMISSION_NOTICE.to_owned())
-                        },
+                        content: TranscriptContent::NativeMessage(Box::new(item.clone())),
                         original_bytes: crate::budget::ByteCount::item(item),
                         retained_source: None,
                     });
@@ -347,6 +369,16 @@ fn collect_transcript_for_review(
                     continue;
                 }
                 let kind = match tool_names_by_call_id.get(call_id.as_str()) {
+                    // The recorder can still verify an exec result after its call leaves review history.
+                    None
+                    | Some((
+                        "exec",
+                        None | Some("" | codex_protocol::DEFAULT_FUNCTION_NAMESPACE),
+                    )) if matches!(item, ResponseItem::CustomToolCallOutput { .. })
+                        && is_selected_exec_output.is_some_and(|select| select(item)) =>
+                    {
+                        ConversationTranscriptEntryKind::SelectedExecOutput
+                    }
                     Some((name, namespace)) if is_node_repl_backed_tool(name, *namespace) => {
                         ConversationTranscriptEntryKind::NodeReplToolOutput(format!(
                             "tool {name} result"
@@ -450,51 +482,13 @@ fn collect_transcript_for_review(
         if text.trim().is_empty() {
             continue;
         }
+        if is_enclosing_call && text != TRANSCRIPT_OMISSION_NOTICE {
+            enclosing_invocation_entry = Some(entries.len());
+        }
         let original_bytes = text.len();
         let scheduled = codex_history::UserInputOrigin::from_message(item)
             == codex_history::UserInputOrigin::Heartbeat;
         let heartbeat = codex_history::Heartbeat::from_message(item).map(Into::into);
-        if target == crate::ContextTarget::Async
-            && scheduled
-            && heartbeat_references.prepare(heartbeat.as_ref(), &mut text, entries.len() + 1)
-        {
-            source = None;
-        }
-        let text = match &kind {
-            ConversationTranscriptEntryKind::User | ConversationTranscriptEntryKind::Developer => {
-                text
-            }
-            ConversationTranscriptEntryKind::Assistant
-            | ConversationTranscriptEntryKind::ProtectedAssistant
-            | ConversationTranscriptEntryKind::Reasoning
-                if target == crate::ContextTarget::Sync =>
-            {
-                text
-            }
-            ConversationTranscriptEntryKind::Assistant
-            | ConversationTranscriptEntryKind::ProtectedAssistant
-            | ConversationTranscriptEntryKind::Reasoning => {
-                truncate_text(&text, config.entry_limits.message_tokens)
-            }
-            ConversationTranscriptEntryKind::ToolCall(_)
-            | ConversationTranscriptEntryKind::ToolOutput(_)
-                if target == crate::ContextTarget::Sync =>
-            {
-                text
-            }
-            ConversationTranscriptEntryKind::ToolCall(_)
-            | ConversationTranscriptEntryKind::ToolOutput(_) => {
-                truncate_text(&text, config.entry_limits.tool_tokens)
-            }
-            ConversationTranscriptEntryKind::NodeReplToolOutput(_)
-                if target == crate::ContextTarget::Sync =>
-            {
-                text
-            }
-            ConversationTranscriptEntryKind::NodeReplToolOutput(_) => {
-                truncate_text(&text, config.entry_limits.node_repl_output_tokens)
-            }
-        };
         entries.push(ConversationTranscriptEntry {
             retained_source: retained_context.and_then(|context| {
                 let source = source.filter(|source| {
@@ -517,13 +511,7 @@ fn collect_transcript_for_review(
                             "Retained source order: {order}\n{}",
                             crate::GuardianRootMessage::User(message.text.clone()).render()
                         );
-                        (target == crate::ContextTarget::Sync
-                            || rendered.len()
-                                <= TruncationPolicy::Tokens(
-                                    crate::retained_instructions::MAX_INSTRUCTION_TOKENS,
-                                )
-                                .byte_budget())
-                        .then(|| crate::RetainedTranscriptSource {
+                        Some(crate::RetainedTranscriptSource {
                             rendered_bytes: rendered.len(),
                             order,
                             source: source.clone(),
@@ -532,7 +520,7 @@ fn collect_transcript_for_review(
                 )
             }),
             kind,
-            content: if target == crate::ContextTarget::Sync && scheduled {
+            content: if scheduled {
                 TranscriptContent::ScheduledMessage(crate::entry::ScheduledTranscriptMessage {
                     text,
                     heartbeat,
@@ -544,6 +532,13 @@ fn collect_transcript_for_review(
         });
     }
 
+    // Ambiguous or omitted source evidence cannot identify a particular wrapper.
+    if enclosing_invocations == 1
+        && let Some(index) = enclosing_invocation_entry
+        && let ConversationTranscriptEntryKind::ToolCall(label) = &entries[index].kind
+    {
+        entries[index].kind = ConversationTranscriptEntryKind::EnclosingToolCall(label.clone());
+    }
     entries
 }
 

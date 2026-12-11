@@ -23,9 +23,15 @@ pub(crate) struct UserHistoryCell {
 }
 
 #[derive(Debug, Default)]
-pub(crate) enum UserMessagePresentation {
+pub(crate) struct UserMessagePresentation {
+    kind: UserMessageKind,
+    cloud_prompt_id: Option<String>,
+}
+
+#[derive(Debug, Default)]
+enum UserMessageKind {
     #[default]
-    Plain,
+    Typed,
     Spoken,
     /// Render each submitted answer as Markdown beneath its question caption.
     AsyncReplies {
@@ -181,13 +187,22 @@ fn user_message_element_style(style: Style, accent: Color) -> Style {
 }
 
 impl UserHistoryCell {
+    pub(crate) fn cloud_prompt_id(&self) -> Option<&str> {
+        self.presentation.cloud_prompt_id.as_deref()
+    }
+
+    pub(crate) fn with_cloud_prompt_id(mut self, id: Option<String>) -> Self {
+        self.presentation.cloud_prompt_id = id;
+        self
+    }
+
     pub(crate) fn with_async_replies(
         mut self,
         replies: Vec<AsyncQuestionReply>,
         cwd: &Path,
     ) -> Self {
         if !replies.is_empty() {
-            self.presentation = UserMessagePresentation::AsyncReplies {
+            self.presentation.kind = UserMessageKind::AsyncReplies {
                 replies,
                 cwd: cwd.to_owned(),
             };
@@ -196,7 +211,12 @@ impl UserHistoryCell {
     }
 
     pub(crate) fn is_spoken(&self) -> bool {
-        matches!(self.presentation, UserMessagePresentation::Spoken)
+        matches!(self.presentation.kind, UserMessageKind::Spoken)
+    }
+
+    pub(crate) fn uses_markdown(&self) -> bool {
+        // Inline elements use byte ranges in the literal prompt.
+        matches!(self.presentation.kind, UserMessageKind::Typed) && self.text_elements.is_empty()
     }
 
     pub(crate) fn has_visible_content(&self) -> bool {
@@ -228,6 +248,20 @@ impl HistoryCell for UserHistoryCell {
     }
 
     fn display_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
+        let lines = self.transcript_hyperlink_lines(width);
+        if self.is_spoken() || !self.text_elements.is_empty() {
+            // Native history applies line styles over spans. Keep the prompt fill on the line
+            // while resolving its foreground onto the text, marker, and inline elements.
+            lines
+                .into_iter()
+                .map(HyperlinkLine::resolve_span_styles)
+                .collect()
+        } else {
+            lines
+        }
+    }
+
+    fn transcript_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
         let sanitized_message = sanitize_user_text((&self.message).into());
         // Speech transcripts can begin with whitespace; the marker already supplies its separator.
         let message = if self.is_spoken() {
@@ -256,19 +290,39 @@ impl HistoryCell for UserHistoryCell {
                 .wrap_algorithm(textwrap::WrapAlgorithm::FirstFit),
         ));
 
-        let mut wrapped_message =
-            if let UserMessagePresentation::AsyncReplies { replies, cwd } = &self.presentation {
-                super::async_replies::render(replies, cwd, usize::from(wrap_width))
+        let (wrapped_message, copy_as_prose) =
+            if let UserMessageKind::AsyncReplies { replies, cwd } = &self.presentation.kind {
+                (
+                    super::async_replies::render(replies, cwd, usize::from(wrap_width)),
+                    false,
+                )
             } else {
                 let marker = if self.is_spoken() {
                     "› ".red().bold()
                 } else {
                     "› ".bold().dim()
                 };
-                prefix_hyperlink_lines(
-                    wrap_user_message(message, text_elements, style, wrap_width),
-                    marker,
-                    "  ".into(),
+                let markdown = if self.uses_markdown() {
+                    crate::markdown::render_markdown_for_viewport(message, wrap_width)
+                } else {
+                    Vec::new()
+                };
+                let copy_as_prose = !crate::markdown_copy::has_visible_markup(&markdown, message);
+                let body = if copy_as_prose {
+                    wrap_user_message(message, text_elements, style, wrap_width)
+                } else {
+                    markdown
+                        .into_iter()
+                        .map(|line| {
+                            let mut line_style = style.patch(line.line.style);
+                            line_style.bg = style.bg;
+                            line.style(line_style).resolve_span_styles()
+                        })
+                        .collect()
+                };
+                (
+                    prefix_hyperlink_lines(body, marker, "  ".into()),
+                    copy_as_prose,
                 )
             };
         if wrapped_images.is_empty() && wrapped_message.is_empty() {
@@ -285,39 +339,18 @@ impl HistoryCell for UserHistoryCell {
                 lines.push(HyperlinkLine::new(Line::from("").style(style)));
             }
         }
-        if self.is_spoken()
-            && let Some(first) = wrapped_message.first_mut()
-        {
-            // Wrapping already applied the foreground to the text. Native history
-            // applies line styles over spans, so leave the voice marker's color intact.
-            first.line.style.fg = None;
-        }
         lines.extend(wrapped_message);
         lines.push(HyperlinkLine::new(Line::from("").style(style)));
         for source in lines.iter_mut().filter_map(|line| line.source.as_mut()) {
             source.right_reserve = 1;
-            source.copy_as_prose |= matches!(
-                self.presentation,
-                UserMessagePresentation::Plain | UserMessagePresentation::Spoken
-            );
+            source.copy_as_prose |= copy_as_prose;
         }
+        crate::terminal_hyperlinks::bidi::prepare_message(&mut lines);
         lines
     }
 
     fn compact_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
         self.transcript_hyperlink_lines(width)
-    }
-
-    fn transcript_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
-        let mut lines = self.display_hyperlink_lines(width);
-        if self.is_spoken() {
-            for line in &mut lines {
-                if let Some(source) = &line.source {
-                    line.line.style.fg = source.line_style.fg;
-                }
-            }
-        }
-        lines
     }
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
@@ -505,7 +538,8 @@ impl AgentMessageCell {
         }
     }
 
-    pub(crate) fn new_hyperlink_lines(lines: Vec<HyperlinkLine>, is_first_line: bool) -> Self {
+    pub(crate) fn new_hyperlink_lines(mut lines: Vec<HyperlinkLine>, is_first_line: bool) -> Self {
+        crate::terminal_hyperlinks::bidi::prepare_message(&mut lines);
         Self {
             lines,
             is_first_line,
@@ -553,6 +587,24 @@ impl HistoryCell for AgentMessageCell {
     }
 }
 
+/// An unfinished Cloud reply's position before it has any visible text.
+#[derive(Debug)]
+pub(crate) struct PendingAgentMessageCell(pub(crate) (String, String));
+
+impl HistoryCell for PendingAgentMessageCell {
+    fn display_lines(&self, _width: u16) -> Vec<Line<'static>> {
+        Vec::new()
+    }
+
+    fn raw_lines(&self) -> Vec<Line<'static>> {
+        Vec::new()
+    }
+
+    fn desired_height(&self, _width: u16) -> u16 {
+        0
+    }
+}
+
 /// A consolidated agent message cell that stores raw markdown source and re-renders from it.
 ///
 /// After a stream finalizes, the `ConsolidateAgentMessage` handler in `App`
@@ -569,6 +621,10 @@ impl HistoryCell for AgentMessageCell {
 /// because resolving their local file links depends on filesystem state that can change later.
 #[derive(Debug)]
 pub(crate) struct AgentMarkdownCell {
+    /// Reply identity used for completion replacement and corrected copy ordering.
+    pub(crate) interrupted_item: Option<(String, String)>,
+    pub(crate) completed_item_id: Option<String>,
+    pub(crate) phase: Option<codex_protocol::models::MessagePhase>,
     markdown_source: String,
     copy_source: Option<String>,
     cwd: PathBuf,
@@ -579,6 +635,18 @@ pub(crate) struct AgentMarkdownCell {
 }
 
 impl AgentMarkdownCell {
+    pub(crate) fn from_parsed_message(
+        visible_markdown: String,
+        source: String,
+        cwd: &Path,
+        context: Option<crate::inline_visualization::InlineVisualizationContext>,
+        questions: &[codex_protocol::items::AsyncUserInputQuestion],
+    ) -> Self {
+        Self::new_with_inline_visualizations(visible_markdown, cwd, context)
+            .with_questions(questions)
+            .with_copy_source(Some(source))
+    }
+
     pub(crate) fn with_copy_source(mut self, source: Option<String>) -> Self {
         self.copy_source = source;
         self
@@ -609,14 +677,30 @@ impl AgentMarkdownCell {
             (!crate::inline_visualization::contains_inline_visualization(&markdown_source))
                 .then(MarkdownRenderCache::default);
         Self {
+            interrupted_item: None,
+            completed_item_id: None,
             markdown_source,
             copy_source: None,
+            phase: None,
             cwd: cwd.to_path_buf(),
             inline_visualization_context,
             rendered_lines,
             spoken_artifacts: false,
             question_titles: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_completed_item(mut self, id: Option<String>) -> Self {
+        self.completed_item_id = id;
+        self
+    }
+
+    pub(crate) fn with_phase(
+        mut self,
+        phase: Option<codex_protocol::models::MessagePhase>,
+    ) -> Self {
+        self.phase = phase;
+        self
     }
 
     pub(crate) fn with_questions(
@@ -639,7 +723,9 @@ impl AgentMarkdownCell {
     }
 }
 
-fn normalize_whitespace_only_hyperlink_lines(mut lines: Vec<HyperlinkLine>) -> Vec<HyperlinkLine> {
+pub(super) fn normalize_whitespace_only_hyperlink_lines(
+    mut lines: Vec<HyperlinkLine>,
+) -> Vec<HyperlinkLine> {
     for line in &mut lines {
         if line
             .line
@@ -699,7 +785,9 @@ impl AgentMarkdownCell {
                     markdown,
                 )
             };
-            normalize_whitespace_only_hyperlink_lines(lines)
+            let mut lines = normalize_whitespace_only_hyperlink_lines(lines);
+            crate::terminal_hyperlinks::bidi::prepare_message(&mut lines);
+            lines
         };
 
         if let Some(rendered_lines) = &self.rendered_lines {
@@ -763,7 +851,8 @@ impl PartialEq for StreamingAgentTailCell {
 }
 
 impl StreamingAgentTailCell {
-    pub(crate) fn new(lines: Vec<HyperlinkLine>, is_first_line: bool) -> Self {
+    pub(crate) fn new(mut lines: Vec<HyperlinkLine>, is_first_line: bool) -> Self {
+        crate::terminal_hyperlinks::bidi::prepare_message(&mut lines);
         Self {
             lines,
             is_first_line,
@@ -813,13 +902,13 @@ pub(crate) fn new_user_prompt(
         text_elements,
         local_image_paths,
         remote_image_urls,
-        presentation: UserMessagePresentation::Plain,
+        presentation: UserMessagePresentation::default(),
     }
 }
 
 pub(crate) fn new_spoken_user_prompt(message: String) -> UserHistoryCell {
     let mut cell = new_user_prompt(message, Vec::new(), Vec::new(), Vec::new());
-    cell.presentation = UserMessagePresentation::Spoken;
+    cell.presentation.kind = UserMessageKind::Spoken;
     cell
 }
 

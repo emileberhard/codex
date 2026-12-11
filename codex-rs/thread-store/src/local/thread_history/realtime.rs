@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_protocol::ThreadId;
@@ -44,7 +43,7 @@ pub(in crate::local) async fn list_timeline(
     store: &LocalThreadStore,
     params: ListTimelineParams,
 ) -> ThreadStoreResult<TimelinePage> {
-    let lineage = validate_thread_for_paginated_reads(
+    validate_thread_for_paginated_reads(
         store,
         params.thread_id,
         /*include_archived*/ false,
@@ -53,6 +52,9 @@ pub(in crate::local) async fn list_timeline(
     .await?;
     validate_page_size(params.page_size)?;
 
+    let lineage = store
+        .resolve_rollout_lineage_for_history_page(params.thread_id)
+        .await?;
     let pool = store.thread_history_db().await?;
     let cursor = params
         .cursor
@@ -128,6 +130,7 @@ ORDER BY rollout_ordinal DESC, item_id DESC LIMIT ?7
 SELECT rollout_ordinal, 2 AS kind, item_id AS id, NULL AS turn_id, item_json
 FROM thread_realtime_items
 WHERE thread_id = ?1 AND rollout_ordinal >= ?2
+  AND item_type NOT IN ('turn_input_accepted', 'session_input_saved')
   AND rollout_ordinal < ?3 AND rollout_ordinal <= ?4
   AND (rollout_ordinal, 2, item_id) < (?4, ?5, ?6)
 ORDER BY rollout_ordinal DESC, item_id DESC LIMIT ?7

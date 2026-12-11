@@ -19,7 +19,10 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde::Serialize;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use uuid::Uuid;
+
+const MAX_CHANNEL_BYTES: usize = 512;
 
 // Local and remote implementations must remain usable through the same handle.
 const _: Option<&dyn AgentMessageBoard> = None;
@@ -32,12 +35,25 @@ const _: Option<&dyn AgentMessageBoard> = None;
 /// Implementations enforce hard input/output limits and return backend failures
 /// as errors. They own atomic subscription changes, posting and recipient
 /// selection, excluding the post author even when explicitly targeted.
-/// Notification delivery must neither wake finalized agents nor
-/// leave notifications for a later turn.
+/// Notification delivery follows the host's scheduling and wake policy and may
+/// be buffered for an idle recipient; see [`crate::MessageBoardHost`].
 ///
 /// Boxed Send futures support an Arc<dyn AgentMessageBoard>, like AgentControl.
 pub trait AgentMessageBoard: Send + Sync {
     fn identity(&self) -> SessionId;
+
+    /// The host-selected storage namespace, if this backend identifies one.
+    fn storage_namespace(&self) -> Option<&str> {
+        None
+    }
+
+    /// Return a live handle with literal search inside JSON encoded at this JSON pointer.
+    /// Other handles retain their existing search behavior.
+    fn with_json_search(&self, _pointer: &'static str) -> Result<Arc<dyn AgentMessageBoard>> {
+        Err(CodexErr::UnsupportedOperation(
+            "searching nested JSON on a live message board".into(),
+        ))
+    }
 
     fn create_channel(
         &self,
@@ -53,6 +69,15 @@ pub trait AgentMessageBoard: Send + Sync {
         caller: ThreadId,
         request: UpsertChannelRequest,
     ) -> BoxFuture<'_, Result<()>>;
+
+    /// Read the description of one exact channel. Missing channels and descriptions return None.
+    fn channel_description<'a>(
+        &'a self,
+        _caller: ThreadId,
+        _name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>>> {
+        unsupported("reading a channel description")
+    }
 
     fn list_channels(
         &self,
@@ -99,6 +124,16 @@ pub trait AgentMessageBoard: Send + Sync {
         request: ReadPostRequest,
     ) -> BoxFuture<'_, Result<PostContent>>;
 
+    /// Load original post bodies in caller-supplied ID order, bounded to one board page.
+    /// Trusted host consumers can batch evidence reads without reconstructing paged previews.
+    fn read_post_texts_by_id<'a>(
+        &'a self,
+        _caller: ThreadId,
+        _ids: &'a [Uuid],
+    ) -> BoxFuture<'a, Result<Vec<String>>> {
+        unsupported("reading a page of post bodies")
+    }
+
     /// Channel subscriptions concern new roots; thread subscriptions concern
     /// replies. Changing one does not change the other. Any member may change
     /// another member's subscription. Posting subscribes its author to the thread
@@ -108,6 +143,10 @@ pub trait AgentMessageBoard: Send + Sync {
         caller: ThreadId,
         request: SubscriptionRequest,
     ) -> BoxFuture<'_, Result<SubscriptionState>>;
+}
+
+fn unsupported<T>(operation: &'static str) -> BoxFuture<'static, Result<T>> {
+    Box::pin(async move { Err(CodexErr::UnsupportedOperation(operation.into())) })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,10 +176,24 @@ pub enum SubscriptionChange {
     Unsubscribe,
 }
 
+/// Checks whether a name is valid for channel creation, independent of board contents.
+pub fn validate_channel(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.len() > MAX_CHANNEL_BYTES
+        || name.trim() != name
+        || name.chars().any(char::is_control)
+    {
+        return Err(CodexErr::InvalidRequest(format!(
+            "channel names must contain 1–{MAX_CHANNEL_BYTES} bytes without edge whitespace or control characters"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateChannelRequest {
     pub channel_name: String,
-    /// Optional channel purpose, at most 512 UTF-8 bytes.
+    /// Optional channel purpose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<ChannelDescription>,
     pub subscription: SubscriptionChange,
@@ -154,7 +207,7 @@ pub struct UpsertChannelRequest {
     pub description: ChannelDescription,
 }
 
-/// A channel purpose containing at most 512 UTF-8 bytes.
+/// A channel purpose containing at most [`ChannelDescription::MAX_BYTES`] UTF-8 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct ChannelDescription(String);
@@ -163,16 +216,19 @@ impl TryFrom<String> for ChannelDescription {
     type Error = CodexErr;
 
     fn try_from(text: String) -> Result<Self> {
-        if text.len() > 512 {
-            return Err(CodexErr::InvalidRequest(
-                "channel descriptions must contain at most 512 UTF-8 bytes".into(),
-            ));
+        if text.len() > Self::MAX_BYTES {
+            return Err(CodexErr::InvalidRequest(format!(
+                "channel descriptions must contain at most {} UTF-8 bytes",
+                Self::MAX_BYTES
+            )));
         }
         Ok(Self(text))
     }
 }
 
 impl ChannelDescription {
+    pub const MAX_BYTES: usize = 1600;
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

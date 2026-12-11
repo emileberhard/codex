@@ -62,9 +62,7 @@ pub(super) fn parse_frameless_bidi_event(payload: &str) -> Option<RealtimeEvent>
                 .map(str::to_owned),
         }),
         _ => {
-            debug!(
-                "received unsupported frameless bidi event type: {message_type}, data: {payload}"
-            );
+            debug!("received unsupported frameless bidi event type");
             None
         }
     }

@@ -16,6 +16,7 @@ async fn observation_keeps_lineage_and_lifecycle_before_enrichment() {
     let message = agent_message("answer", MessagePhase::FinalAnswer);
     let completed = |started_at_ms| {
         RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+            content_token_count: None,
             thread_id,
             turn_id: "turn-1".into(),
             item: message.clone(),
@@ -40,6 +41,7 @@ async fn observation_keeps_lineage_and_lifecycle_before_enrichment() {
         items_view: StoredTurnItemsView::Summary,
     };
     let items = crate::ListItemsParams {
+        before_updated_at_ordinal: None,
         item_ids: None,
         thread_id,
         include_archived: false,
@@ -55,7 +57,11 @@ async fn observation_keeps_lineage_and_lifecycle_before_enrichment() {
     assert_eq!(before_turns.turns[0].root_turn_id, None);
     assert_eq!(before_items.items[0].started_at_ms, None);
     let mut ended = turn_completed("turn-1");
-    if let RolloutItem::EventMsg(EventMsg::TurnComplete(event)) = &mut ended {
+    if let RolloutItem::EventMsg {
+        event: EventMsg::TurnComplete(event),
+        ..
+    } = &mut ended
+    {
         event.root_turn_id = Some("root-lineage".into());
     }
     store
@@ -227,6 +233,7 @@ async fn assert_effective_item_version(update: LifecycleUpdate) {
         .unwrap();
     let completed = |started_at_ms, completed_at_ms| {
         RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+            content_token_count: None,
             thread_id,
             turn_id: "turn-lifecycle".into(),
             item: agent_message("known-lifecycle", MessagePhase::FinalAnswer),
@@ -271,6 +278,7 @@ async fn assert_effective_item_version(update: LifecycleUpdate) {
         .unwrap();
     let checkpoint = store.observation_cursors(thread_id).await.unwrap();
     let items = crate::ListItemsParams {
+        before_updated_at_ordinal: None,
         item_ids: None,
         thread_id,
         include_archived: false,
@@ -333,6 +341,7 @@ async fn observation_migrates_e520_lifecycle_versions_from_canonical_history() {
                     },
                 )),
                 RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+                    content_token_count: None,
                     thread_id,
                     turn_id: "turn-migration".into(),
                     item: agent_message("unknown-source-start", MessagePhase::FinalAnswer),
@@ -345,6 +354,7 @@ async fn observation_migrates_e520_lifecycle_versions_from_canonical_history() {
         .unwrap();
     let checkpoint = store.observation_cursors(thread_id).await.unwrap();
     let items = crate::ListItemsParams {
+        before_updated_at_ordinal: None,
         item_ids: None,
         thread_id,
         include_archived: false,
@@ -380,6 +390,7 @@ async fn observation_migrates_e520_lifecycle_versions_from_canonical_history() {
             thread_id,
             items: vec![
                 RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+                    content_token_count: None,
                     thread_id,
                     turn_id: "turn-migration".into(),
                     item: agent_message("known-source-start", MessagePhase::FinalAnswer),
@@ -387,6 +398,7 @@ async fn observation_migrates_e520_lifecycle_versions_from_canonical_history() {
                     completed_at_ms: 3000,
                 })),
                 RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+                    content_token_count: None,
                     thread_id,
                     turn_id: "turn-migration".into(),
                     item: agent_message("unknown-source-start", MessagePhase::FinalAnswer),

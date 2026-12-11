@@ -18,11 +18,13 @@ use crate::facts::GoalEventKind;
 use crate::facts::HookRunFact;
 use crate::facts::ImagePreparationMetadata;
 use crate::facts::InvocationType;
+use crate::facts::PluginEventMetadata;
 use crate::facts::PluginInstallRequested;
 use crate::facts::PluginState;
 use crate::facts::SubAgentThreadStartedInput;
 use crate::facts::ThreadInitializationMode;
 use crate::facts::TrackEventsContext;
+use crate::facts::TurnAnalyticsMetadata;
 use crate::facts::TurnStatus;
 use crate::facts::TurnSteerRejectionReason;
 use crate::facts::TurnSteerResult;
@@ -34,7 +36,9 @@ use codex_app_server_protocol::CommandExecutionSource;
 use codex_login::default_client::originator;
 use codex_plugin::PluginId;
 use codex_plugin::PluginTelemetryMetadata;
+use codex_plugin_archive_verification::PluginInstallTelemetry;
 use codex_protocol::approvals::NetworkApprovalProtocol;
+use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::SandboxPermissions;
 use codex_protocol::protocol::GuardianAssessmentOutcome;
@@ -79,6 +83,7 @@ pub(crate) enum TrackEventRequest {
     Compaction(Box<CodexCompactionEventRequest>),
     Goal(Box<CodexGoalEventRequest>),
     ThreadHintStatus(Box<crate::thread_hint::ThreadHintStatusEventRequest>),
+    McpRuntimeRefresh(Box<crate::mcp_runtime_refresh::McpRuntimeRefreshEventRequest>),
     TurnEvent(Box<CodexTurnEventRequest>),
     TurnSteer(CodexTurnSteerEventRequest),
     ArtifactOperation(CodexArtifactOperationEventRequest),
@@ -108,6 +113,8 @@ pub(crate) enum TrackEventRequest {
 
 #[derive(Serialize)]
 pub(crate) struct CodexArtifactOperationEventParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_trigger: Option<String>,
     pub(crate) thread_id: String,
     pub(crate) turn_id: String,
     pub(crate) item_id: String,
@@ -136,9 +143,11 @@ pub(crate) fn codex_artifact_operation_event_request(
     tracking: TrackEventsContext,
     operation: ArtifactOperation,
 ) -> CodexArtifactOperationEventRequest {
+    let turn = tracking.turn_metadata.as_deref();
     CodexArtifactOperationEventRequest {
         event_type: "codex_artifact_operation",
         event_params: CodexArtifactOperationEventParams {
+            turn_trigger: turn.and_then(TurnAnalyticsMetadata::turn_trigger),
             thread_id: tracking.thread_id,
             turn_id: tracking.turn_id,
             item_id: operation.item_id,
@@ -160,6 +169,47 @@ pub(crate) fn codex_artifact_operation_event_request(
 }
 
 impl TrackEventRequest {
+    pub(crate) fn event_type(&self) -> &'static str {
+        match self {
+            Self::SkillInvocation(event) => event.event_type,
+            Self::ThreadInitialized(event) => event.event_type,
+            Self::ThreadArchive(event) => event.event_type,
+            Self::GuardianReview(event) => event.event_type,
+            Self::GuardianV2(event) => event.event_type,
+            Self::AppMentioned(event) => event.event_type,
+            Self::AppUsed(event) => event.event_type,
+            Self::HookRun(event) => event.event_type,
+            Self::Compaction(event) => event.event_type,
+            Self::Goal(event) => event.event_type,
+            Self::ThreadHintStatus(event) => event.event_type,
+            Self::McpRuntimeRefresh(event) => event.event_type,
+            Self::TurnEvent(event) => event.event_type,
+            Self::TurnSteer(event) => event.event_type,
+            Self::ArtifactOperation(event) => event.event_type,
+            Self::CommandExecution(event) => event.event_type,
+            Self::PluginMeasurement(event) => event.event_type,
+            Self::FileChange(event) => event.event_type,
+            Self::CuaToolCallStarted(event) => event.event_type,
+            Self::McpToolCall(event) => event.event_type,
+            Self::DynamicToolCall(event) => event.event_type,
+            Self::ControlToolCall(event) => event.event_type,
+            Self::CollabAgentToolCall(event) => event.event_type,
+            Self::WebSearch(event) => event.event_type,
+            Self::ImageGeneration(event) => event.event_type,
+            Self::AcceptedLineFingerprints(event) => event.event_type,
+            Self::ReviewEvent(event) => event.event_type,
+            Self::PluginUsed(event) => event.event_type,
+            Self::PluginInstallRequested(event) => event.event_type,
+            Self::PluginInstalled(event)
+            | Self::PluginUninstalled(event)
+            | Self::PluginEnabled(event)
+            | Self::PluginDisabled(event) => event.event_type,
+            Self::PluginInstallFailed(event) => event.event_type,
+            Self::ExternalAgentConfigImportCompleted(event) => event.event_type,
+            Self::ExternalAgentConfigImportFailure(event) => event.event_type,
+        }
+    }
+
     pub(crate) fn should_send_in_isolated_request(&self) -> bool {
         matches!(self, Self::AcceptedLineFingerprints(_))
     }
@@ -209,6 +259,8 @@ pub(crate) struct SkillInvocationEventRequest {
 
 #[derive(Serialize)]
 pub(crate) struct SkillInvocationEventParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_trigger: Option<String>,
     pub(crate) product_client_id: Option<String>,
     pub(crate) skill_scope: Option<String>,
     pub(crate) plugin_id: Option<String>,
@@ -406,6 +458,7 @@ pub struct GuardianReviewEventParams {
     pub guardian_context_mode: Option<&'static str>,
     pub thread_id: String,
     pub turn_id: String,
+    pub root_turn_id: Option<String>,
     pub review_id: String,
     pub target_item_id: Option<String>,
     pub approval_request_source: GuardianApprovalRequestSource,
@@ -446,6 +499,7 @@ pub struct GuardianReviewEventParams {
 pub struct GuardianReviewTrackContext {
     thread_id: String,
     turn_id: String,
+    root_turn_id: Option<String>,
     review_id: String,
     target_item_id: Option<String>,
     approval_request_source: GuardianApprovalRequestSource,
@@ -455,9 +509,11 @@ pub struct GuardianReviewTrackContext {
 }
 
 impl GuardianReviewTrackContext {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         thread_id: String,
         turn_id: String,
+        root_turn_id: Option<String>,
         review_id: String,
         target_item_id: Option<String>,
         approval_request_source: GuardianApprovalRequestSource,
@@ -467,6 +523,7 @@ impl GuardianReviewTrackContext {
         Self {
             thread_id,
             turn_id,
+            root_turn_id,
             review_id,
             target_item_id,
             approval_request_source,
@@ -487,6 +544,7 @@ impl GuardianReviewTrackContext {
             guardian_context_mode: result.guardian_context_mode,
             thread_id: self.thread_id.clone(),
             turn_id: self.turn_id.clone(),
+            root_turn_id: self.root_turn_id.clone(),
             review_id: self.review_id.clone(),
             target_item_id: self.target_item_id.clone(),
             approval_request_source: self.approval_request_source,
@@ -538,6 +596,8 @@ impl GuardianReviewTrackContext {
 #[derive(Debug)]
 pub struct GuardianReviewAnalyticsResult {
     pub guardian_context_mode: Option<&'static str>,
+    /// Local completion time of the final attempt's accepted assessment, before feedback and cleanup.
+    pub verdict_validated_at: Option<std::time::Instant>,
     pub decision: GuardianReviewDecision,
     pub terminal_status: GuardianReviewTerminalStatus,
     pub failure_reason: Option<GuardianReviewFailureReason>,
@@ -567,6 +627,7 @@ impl GuardianReviewAnalyticsResult {
     pub fn without_session() -> Self {
         Self {
             guardian_context_mode: None,
+            verdict_validated_at: None,
             decision: GuardianReviewDecision::Denied,
             terminal_status: GuardianReviewTerminalStatus::FailedClosed,
             failure_reason: None,
@@ -682,6 +743,8 @@ pub(crate) enum ToolEventType {
 
 #[derive(Serialize)]
 pub(crate) struct CodexToolItemEventBase {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_trigger: Option<String>,
     pub(crate) thread_id: String,
     pub(crate) session_id: String,
     pub(crate) turn_id: String,
@@ -719,6 +782,8 @@ pub(crate) struct CodexToolItemEventBase {
 
 #[derive(Serialize)]
 pub(crate) struct CodexCuaToolCallStartedEventParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_trigger: Option<String>,
     pub(crate) thread_id: String,
     pub(crate) session_id: String,
     pub(crate) turn_id: String,
@@ -1000,6 +1065,8 @@ pub(crate) struct CodexImageGenerationEventRequest {
 
 #[derive(Serialize)]
 pub(crate) struct CodexAppMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_trigger: Option<String>,
     pub(crate) connector_id: Option<String>,
     pub(crate) thread_id: Option<String>,
     pub(crate) turn_id: Option<String>,
@@ -1031,6 +1098,8 @@ pub(crate) struct CodexAppUsedEventRequest {
 
 #[derive(Serialize)]
 pub(crate) struct CodexHookRunMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_trigger: Option<String>,
     pub(crate) thread_id: Option<String>,
     pub(crate) turn_id: Option<String>,
     pub(crate) product_client_id: Option<String>,
@@ -1155,10 +1224,14 @@ pub(crate) struct CodexTurnEventParams {
     pub(crate) explicit_client_interrupt_requested_at_ms: Option<u64>,
     pub(crate) turn_error: Option<CodexErrorInfo>,
     pub(crate) codex_error_kind: Option<CodexErrKind>,
+    pub(crate) codex_error_subreason: Option<CodexErrorSubreason>,
     pub(crate) codex_error_http_status_code: Option<u16>,
     /// The server-selected window responsible for a usage limit, when known.
     pub(crate) usage_limit_window_minutes: Option<u16>,
     pub(crate) steer_count: Option<usize>,
+    /// True when any accepted input used dictation. False requires known attribution for every input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) used_dictation: Option<bool>,
     pub(crate) total_tool_call_count: Option<usize>,
     pub(crate) shell_command_count: Option<usize>,
     pub(crate) file_change_count: Option<usize>,
@@ -1218,6 +1291,8 @@ pub(crate) struct CodexTurnSteerEventRequest {
 
 #[derive(Serialize)]
 pub(crate) struct CodexPluginMetadata {
+    #[serde(flatten)]
+    pub(crate) install_telemetry: PluginInstallTelemetry,
     pub(crate) plugin_id: Option<String>,
     pub(crate) remote_plugin_id: Option<String>,
     pub(crate) plugin_name: Option<String>,
@@ -1230,6 +1305,8 @@ pub(crate) struct CodexPluginMetadata {
 
 #[derive(Serialize)]
 pub(crate) struct CodexPluginUsedMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_trigger: Option<String>,
     #[serde(flatten)]
     pub(crate) plugin: CodexPluginMetadata,
     pub(crate) mcp_server_names: Option<Vec<String>>,
@@ -1327,7 +1404,7 @@ pub(crate) struct CodexPluginUsedEventRequest {
     pub(crate) event_params: CodexPluginUsedMetadata,
 }
 
-pub(crate) fn plugin_state_event_type(state: PluginState) -> &'static str {
+pub(crate) fn plugin_state_event_type(state: &PluginState) -> &'static str {
     match state {
         PluginState::Installed => "codex_plugin_installed",
         PluginState::Uninstalled => "codex_plugin_uninstalled",
@@ -1340,7 +1417,9 @@ pub(crate) fn codex_app_metadata(
     tracking: &TrackEventsContext,
     app: AppInvocation,
 ) -> CodexAppMetadata {
+    let turn = tracking.turn_metadata.as_deref();
     CodexAppMetadata {
+        turn_trigger: turn.and_then(TurnAnalyticsMetadata::turn_trigger),
         connector_id: app.connector_id,
         thread_id: Some(tracking.thread_id.clone()),
         turn_id: Some(tracking.turn_id.clone()),
@@ -1348,6 +1427,15 @@ pub(crate) fn codex_app_metadata(
         product_client_id: Some(tracking.product_client_id.clone()),
         invoke_type: app.invocation_type,
         model_slug: Some(tracking.model_slug.clone()),
+    }
+}
+
+impl From<PluginEventMetadata> for CodexPluginMetadata {
+    fn from(metadata: PluginEventMetadata) -> Self {
+        Self {
+            install_telemetry: metadata.install_telemetry,
+            ..codex_plugin_metadata(metadata.plugin)
+        }
     }
 }
 
@@ -1365,6 +1453,7 @@ fn codex_plugin_metadata_with_product_client_id(
         capability_summary,
     } = plugin;
     CodexPluginMetadata {
+        install_telemetry: PluginInstallTelemetry::default(),
         plugin_id: plugin_id.as_ref().map(PluginId::as_key),
         remote_plugin_id,
         plugin_name: plugin_id
@@ -1487,7 +1576,9 @@ pub(crate) fn codex_plugin_used_metadata(
         .capability_summary
         .as_ref()
         .map(|summary| summary.mcp_server_names.clone());
+    let turn = tracking.turn_metadata.as_deref();
     CodexPluginUsedMetadata {
+        turn_trigger: turn.and_then(TurnAnalyticsMetadata::turn_trigger),
         plugin: codex_plugin_metadata_with_product_client_id(
             plugin,
             tracking.product_client_id.clone(),
@@ -1503,7 +1594,9 @@ pub(crate) fn codex_hook_run_metadata(
     tracking: &TrackEventsContext,
     hook: HookRunFact,
 ) -> CodexHookRunMetadata {
+    let turn = tracking.turn_metadata.as_deref();
     CodexHookRunMetadata {
+        turn_trigger: turn.and_then(TurnAnalyticsMetadata::turn_trigger),
         thread_id: Some(tracking.thread_id.clone()),
         turn_id: Some(tracking.turn_id.clone()),
         product_client_id: Some(tracking.product_client_id.clone()),

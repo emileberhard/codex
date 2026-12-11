@@ -107,9 +107,10 @@ LIMIT 1
         u64::try_from(open_turn.get::<i64, _>("rollout_byte_offset")).map_err(history_error)?;
     let line = read_line(segment.rollout_path.clone(), byte_offset, LineTarget::First).await?;
     match line.map(|(line, _)| line.item) {
-        Some(RolloutItem::EventMsg(EventMsg::TurnStarted(event))) if event.turn_id == turn_id => {
-            Ok(Some(event))
-        }
+        Some(RolloutItem::EventMsg {
+            event: EventMsg::TurnStarted(event),
+            ..
+        }) if event.turn_id == turn_id => Ok(Some(event)),
         _ => Err(ThreadStoreError::Internal {
             message: format!(
                 "turn {turn_id} has no persisted start record at its projected position"
@@ -125,7 +126,7 @@ pub(super) fn keep_turn_start(
     if model_context.iter().any(|item| {
         matches!(
             item,
-            RolloutItem::EventMsg(EventMsg::TurnStarted(event))
+            RolloutItem::EventMsg { event: EventMsg::TurnStarted(event), .. }
                 if event.turn_id == turn_started.turn_id
         )
     }) {

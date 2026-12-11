@@ -154,9 +154,10 @@ async fn leaf_first_suspension_preserves_the_active_parent_turn() -> Result<()> 
                 codex_rollout::parse_rollout_line(line)
                     .expect("valid rollout")
                     .item,
-                codex_history::RolloutItem::EventMsg(
-                    EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_)
-                )
+                codex_history::RolloutItem::EventMsg {
+                    event: EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_),
+                    ..
+                }
             )
         }));
     }
@@ -393,7 +394,11 @@ async fn child_turn_start_preserves_root_attribution() -> Result<()> {
             })
             .await?;
         for item in history.items {
-            if let codex_history::RolloutItem::EventMsg(EventMsg::TurnStarted(event)) = item {
+            if let codex_history::RolloutItem::EventMsg {
+                event: EventMsg::TurnStarted(event),
+                ..
+            } = item
+            {
                 starts.push((thread_id, event));
             }
         }
@@ -603,6 +608,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
             windows_sandbox_type: test.config.permissions.windows_sandbox_type,
             use_legacy_landlock: test.config.features.use_legacy_landlock(),
             exec_policy: None,
+            plugins: Default::default(),
             mcp_policy: None,
             network_policy: None,
             selected_capability_roots: Vec::new(),
@@ -882,6 +888,9 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
 
 #[path = "agent_eviction_tests.rs"]
 mod eviction_tests;
+
+#[path = "agent_permission_reload_tests.rs"]
+mod permission_reload_tests;
 
 /// Tree shutdown waits for all admitted members, even after registry removal, without crossing
 /// into another root's tree.

@@ -20,8 +20,8 @@ fn parses_header_and_cookie_delivery() {
     let header = provider("delivery = { kind = 'header', name = 'x-gateway-auth' }");
     assert_eq!(header.validate(), Ok(()));
     assert_eq!(
-        header.gateway_oauth.as_ref().unwrap().delivery,
-        GatewayOAuthDelivery::Header {
+        header.gateway_oauth.as_ref().unwrap().delivery(),
+        &GatewayOAuthDelivery::Header {
             name: "x-gateway-auth".into(),
             scheme: "Bearer".into(),
         }
@@ -32,6 +32,19 @@ fn parses_header_and_cookie_delivery() {
         toml::from_str::<ModelProviderInfo>(&toml::to_string(&cookie).unwrap()).unwrap(),
         cookie
     );
+}
+
+#[test]
+fn a_remote_device_authorization_url_requires_https() {
+    for (url, valid) in [
+        ("https://login.example.test/devicecode", true),
+        ("http://login.example.test/devicecode", false),
+    ] {
+        let config = provider(&format!(
+            "device_authorization_url = '{url}'\ndelivery = {{ kind = 'header', name = 'x-gateway-auth' }}"
+        ));
+        assert_eq!(config.validate().is_ok(), valid, "{url}");
+    }
 }
 
 #[test]
@@ -47,7 +60,10 @@ fn rejects_unsafe_endpoints_and_delivery_collisions() {
         invalid.base_url = Some(url.into());
         assert!(invalid.validate().is_err());
         invalid = valid.clone();
-        invalid.gateway_oauth.as_mut().unwrap().token_url = url.into();
+        let Some(GatewayOAuthConfig::OAuth(settings)) = &mut invalid.gateway_oauth else {
+            unreachable!()
+        };
+        settings.token_url = url.into();
         let error = invalid.validate().unwrap_err();
         assert!(!error.contains(url));
     }
@@ -75,6 +91,26 @@ fn rejects_unsafe_endpoints_and_delivery_collisions() {
         "COOKIE_ENV".into(),
     )]));
     assert!(cookie.validate().is_err());
+}
+
+#[test]
+fn credential_export_rejects_oauth_settings() {
+    for oauth in [
+        "client_id = 'codex'",
+        "scopes = []",
+        "credentials_store = 'keyring'",
+        "authorization_url = 'https://example.test/authorize'\ntoken_url = 'https://example.test/token'\nclient_id = 'codex'",
+    ] {
+        let config =
+            format!("[gateway_oauth]\ncredential_export = {{ command = 'export-token' }}\n{oauth}");
+        let error = toml::from_str::<ModelProviderInfo>(&config).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("choose one gateway credential source"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -117,4 +153,40 @@ fn omitted_delivery_rejects_an_existing_provider_bearer() {
     let mut explicit = provider("delivery = { kind = 'header', name = 'x-gateway-auth' }");
     explicit.env_key = info.env_key;
     assert_eq!(explicit.validate(), Ok(()));
+}
+
+#[test]
+fn usage_url_follows_the_gateway_credential_origin_policy() {
+    let mut info = provider("");
+    info.usage_url = Some("https://gateway.example.test/v1/usage/me".into());
+    assert_eq!(info.validate(), Ok(()));
+    info.usage_url = Some("https://usage.example.test/v1/usage/me".into());
+    assert!(info.validate().unwrap_err().contains("Set usage_url"));
+    let mut custom = provider("delivery = { kind = 'header', name = 'x-gateway-auth' }");
+    custom.usage_url = info.usage_url;
+    assert_eq!(custom.validate(), Ok(()));
+    custom.usage_url = Some("http://usage.example.test/insecure".into());
+    assert!(
+        custom
+            .validate()
+            .unwrap_err()
+            .contains("usage_url must use HTTPS")
+    );
+}
+
+#[test]
+fn usage_url_rejects_builtin_provider_credentials() {
+    for mut info in [
+        ModelProviderInfo {
+            name: "Gateway".into(),
+            requires_openai_auth: true,
+            ..Default::default()
+        },
+        ModelProviderInfo::create_gcp_provider(),
+        ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None),
+    ] {
+        info.base_url = Some("https://gateway.example.test/v1".into());
+        info.usage_url = Some("https://usage.example.test/v1/usage/me".into());
+        assert!(info.validate().unwrap_err().contains("own authentication"));
+    }
 }

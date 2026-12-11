@@ -36,10 +36,9 @@ async fn task_finish_preserves_notification_budget_and_queued_user_input() {
         }])
         .await
         .unwrap();
-    let user_input = vec![UserInput::Text {
-        text: "keep this queued user input".to_string(),
-        text_elements: Vec::new(),
-    }];
+    let user_input = vec![ResolvedUserInput::text(
+        "keep this queued user input".to_string(),
+    )];
     assert!(matches!(
         submit_steer_only(&session, user_input.clone(), &turn.sub_id).await,
         TurnInputSubmission::Steered { .. }
@@ -72,7 +71,7 @@ async fn task_finish_preserves_notification_budget_and_queued_user_input() {
         tokio::pin!(inject);
         assert!(futures::poll!(inject.as_mut()).is_pending());
         drop(state);
-        inject.await;
+        inject.await.unwrap();
     });
 
     let expected = vec![
@@ -80,7 +79,7 @@ async fn task_finish_preserves_notification_budget_and_queued_user_input() {
             &text,
             codex_utils_output_truncation::TruncationPolicy::Tokens(120),
         )),
-        session.response_item_from_user_input(user_input),
+        session.response_item_from_user_input(&user_input),
         late[0].clone(),
     ];
     let history = session.clone_history().await;

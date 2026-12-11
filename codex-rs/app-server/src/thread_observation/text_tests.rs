@@ -12,6 +12,7 @@ use pretty_assertions::assert_eq;
 
 fn message(text: &str) -> TurnItem {
     TurnItem::AgentMessage(AgentMessageItem {
+        moderation: None,
         id: "message".into(),
         content: vec![AgentMessageContent::Text { text: text.into() }],
         phase: None,
@@ -41,6 +42,7 @@ fn delta(text: &str) -> EventMsg {
 
 fn complete(item: TurnItem) -> EventMsg {
     EventMsg::ItemCompleted(ItemCompletedEvent {
+        content_token_count: None,
         thread_id: codex_protocol::ThreadId::default(),
         turn_id: "turn".into(),
         item,

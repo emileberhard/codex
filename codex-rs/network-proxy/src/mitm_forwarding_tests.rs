@@ -118,6 +118,7 @@ async fn tls_origin_with_hook(
         max_body_bytes: MITM_MAX_BODY_BYTES,
     });
     let context = MitmRequestContext {
+        dial_policy: None,
         policy: MitmPolicyContext {
             target_host: "localhost".to_string(),
             target_port: port,
@@ -213,7 +214,7 @@ async fn forwards_aoss_payload_hashes_and_signatures_over_tls() {
         .await
         .expect("local proxy");
     let mut env = HashMap::from([("ALIAS".to_string(), "prefix:test-secret-key".to_string())]);
-    proxy.apply_to_env_for_snapshot(&mut env);
+    proxy.apply_to_env_for_snapshot(&mut env).unwrap();
     assert_eq!(env["AWS_ACCESS_KEY_ID"], "MASKEDACCESSKEY");
     assert_eq!(env["AWS_CA_BUNDLE"], env["SSL_CERT_FILE"]);
     assert_eq!(Path::new(&env["AWS_CA_BUNDLE"]).parent(), Some(dir.path()));
@@ -591,3 +592,6 @@ async fn forwards_substituted_body_before_signing() {
         )
     );
 }
+
+#[path = "mitm_forwarding_jwt_tests.rs"]
+mod jwt;

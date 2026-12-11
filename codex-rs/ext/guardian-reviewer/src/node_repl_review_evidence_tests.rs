@@ -35,9 +35,9 @@ fn file_image_input(file_id: &str) -> UserInput {
     }
 }
 
-fn rendered_text(items: &[UserInput]) -> String {
+fn rendered_text<'a>(items: impl IntoIterator<Item = &'a UserInput>) -> String {
     items
-        .iter()
+        .into_iter()
         .filter_map(|item| match item {
             UserInput::Text { text, .. } => Some(text.as_str()),
             _ => None,
@@ -111,7 +111,7 @@ fn evidence_bounds_visible_text_and_marks_empty_completed_responses() {
         .snapshot_since(/*reviewed_sequence*/ 0)
         .expect("completed responses should produce evidence");
     assert!(
-        rendered_text(&oversized.responses[2].items).len()
+        rendered_text(oversized.responses.last().unwrap().items.iter()).len()
             <= approx_bytes_for_tokens(GUARDIAN_MAX_NODE_REPL_TOOL_RESULT_TOKENS)
     );
     let rendered = oversized
@@ -140,7 +140,7 @@ fn evidence_preserves_tail_text_after_oversized_image_response() {
         .context(NodeReplReviewEvidenceMode::Multimodal)
         .render_inputs();
     assert_eq!(inputs.len(), 6);
-    assert!(rendered_text(&inputs).contains("FINAL IMPORTANT"));
+    assert!(rendered_text(inputs.iter().map(|item| &item.content)).contains("FINAL IMPORTANT"));
     let pressure = "a".repeat(NodeReplReviewEvidence::MAX_RETAINED_BYTES - 1_024);
     evidence.record(
         "browser",
@@ -154,6 +154,59 @@ fn evidence_preserves_tail_text_after_oversized_image_response() {
             .context(NodeReplReviewEvidenceMode::Multimodal)
             .render_inputs(),
         inputs,
+    );
+}
+
+#[test]
+fn direct_screenshots_keep_response_order_and_have_their_own_retention_budget() {
+    const RESPONSE_OVERHEAD_BYTES: usize = 1_024;
+    let evidence = NodeReplReviewEvidence::default();
+    let first = image_input("data:image/png;base64,YQ==");
+    let nested = image_input("data:image/png;base64,Yg==");
+    let second = image_input("data:image/png;base64,Yw==");
+    evidence.record_direct_images("cua_repl.js", "first", vec![first.clone()]);
+    evidence.record("node_repl.js", "cell", "nested", vec![nested.clone()]);
+    evidence.record_direct_images("cua_repl.js", "second", vec![second.clone()]);
+
+    let snapshot_items = |reviewed_sequence| {
+        let snapshot = evidence.snapshot_since(reviewed_sequence).unwrap();
+        let items = snapshot
+            .responses
+            .iter()
+            .flat_map(|response| &response.items)
+            .cloned()
+            .collect::<Vec<_>>();
+        (items, snapshot.omitted_responses)
+    };
+    let (items, omitted_responses) = snapshot_items(/*reviewed_sequence*/ 0);
+    assert_eq!(items, vec![first, nested.clone(), second.clone()]);
+    assert_eq!(omitted_responses, 0);
+    assert_eq!(
+        snapshot_items(/*reviewed_sequence*/ 1).0,
+        vec![nested.clone(), second]
+    );
+
+    let image_bytes = NodeReplReviewEvidence::MAX_RETAINED_BYTES - RESPONSE_OVERHEAD_BYTES;
+    let large = |fill: &str| {
+        image_input(&format!(
+            "data:image/png;base64,{}",
+            fill.repeat(image_bytes)
+        ))
+    };
+    evidence.record_direct_images("cua_repl.js", "large", vec![large("a")]);
+    let latest = large("b");
+    evidence.record_direct_images("cua_repl.js", "latest", vec![latest.clone()]);
+    let (items, _) = snapshot_items(/*reviewed_sequence*/ 0);
+    assert_eq!(items, vec![nested, latest]);
+
+    assert_eq!(
+        evidence.images(),
+        vec![codex_protocol::models::ContentItem::InputImage {
+            image: ImageReference::Inline {
+                image_url: "data:image/png;base64,Yg==".into()
+            },
+            detail: None,
+        }]
     );
 }
 
@@ -180,10 +233,10 @@ fn file_backed_images_are_retained_but_omitted_from_guardian_views() {
     let rendered = snapshot
         .context(NodeReplReviewEvidenceMode::Multimodal)
         .render_inputs();
-    assert!(rendered_text(&rendered).contains("visible"));
+    assert!(rendered_text(rendered.iter().map(|item| &item.content)).contains("visible"));
     assert!(!rendered.iter().any(|item| {
         matches!(
-            item,
+            &item.content,
             UserInput::Image {
                 image: ImageReference::File { .. },
                 ..
@@ -212,7 +265,7 @@ fn evidence_evicts_complete_oldest_responses_and_rejects_oversized_items() {
     for expected in ["earlier", "recent", "oversized text"] {
         assert!(body.contains(expected));
     }
-    assert!(evidence.0.lock().unwrap().retained_bytes <= max);
+    assert!(evidence.0.lock().unwrap().code_mode.retained_bytes <= max);
     assert!(retained.responses.iter().all(|response| {
         response
             .items
@@ -234,9 +287,11 @@ fn mixed_evidence_bounds_headers_and_empty_response_placeholders() {
 
         let fragment = evidence.snapshot_since(/*reviewed_sequence*/ 0).unwrap();
         let text = rendered_text(
-            &fragment
+            fragment
                 .context(NodeReplReviewEvidenceMode::Multimodal)
-                .render_inputs(),
+                .render_inputs()
+                .iter()
+                .map(|item| &item.content),
         );
         assert!(text.len() <= MAX_RENDERED_BYTES);
         assert!(text.contains("node_repl_responses="));

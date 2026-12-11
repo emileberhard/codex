@@ -37,7 +37,7 @@ pub(super) async fn save(
         ));
     }
     let directory = codex_home.join("viewed_images");
-    let digest = Sha256::digest(&image.bytes);
+    let digest = Sha256::digest(image.bytes.as_slice());
     let path = directory.join(format!("{digest:x}.{extension}"));
     let admitted = path.clone();
     tokio::task::spawn_blocking(move || {

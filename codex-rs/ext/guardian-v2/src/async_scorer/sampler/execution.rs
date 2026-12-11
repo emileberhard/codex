@@ -5,6 +5,7 @@
 //! Dropped responses interrupt and drain before their transport can return to the pool.
 
 use super::CLASSIFICATION_TOKEN_USAGE_METRIC;
+use super::ClassifierUsage;
 use super::ConnectionPool;
 use super::LunaSamplerConfig;
 use super::LunaSamplerError;
@@ -20,6 +21,7 @@ use codex_api::ResponsesApiRequest;
 use codex_api::TransportError;
 use codex_core::cyber_access_program;
 use codex_extension_api::ExtensionMetrics;
+use codex_login::AuthOwner;
 use codex_login::UnauthorizedRecovery;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
@@ -37,7 +39,7 @@ const RESPONSES_LITE_METADATA_KEY: &str =
 const TURN_METADATA_KEY: &str = "x-codex-turn-metadata";
 
 pub(super) struct SamplingExecution {
-    pub(super) auth_owner_generation: Option<u64>,
+    pub(super) auth_owner: Option<AuthOwner>,
     pub(super) cyber_access_program: Option<CyberAccessProgram>,
     pub(super) config: Arc<LunaSamplerConfig>,
     pub(super) connections: Arc<ConnectionPool>,
@@ -46,6 +48,7 @@ pub(super) struct SamplingExecution {
     pub(super) parent_response_id: Option<String>,
     pub(super) parent_turn_id: String,
     pub(super) root_turn_id: Option<String>,
+    pub(super) usage: Option<Arc<ClassifierUsage>>,
 }
 
 pub(super) struct RetainedCompletion {
@@ -53,6 +56,7 @@ pub(super) struct RetainedCompletion {
     pub(super) output: Option<Vec<ResponseItem>>,
     pub(super) remaining_tokens: usize,
     pub(super) early_score: Option<String>,
+    pub(super) reported_tokens: Option<usize>,
 }
 
 impl RetainedCompletion {
@@ -113,6 +117,7 @@ impl SamplingExecution {
                 ApiError::Retryable { .. }
                 | ApiError::RateLimitExceeded { .. }
                 | ApiError::Stream(_)
+                | ApiError::WebsocketMessageTooLarge
                 | ApiError::ContentFilter
                 | ApiError::ServerOverloaded { .. }
                 | ApiError::PolicyCapacityUnavailable { .. }
@@ -143,6 +148,7 @@ impl SamplingExecution {
             LunaSamplerError::Provider(_)
             | LunaSamplerError::MissingOutput
             | LunaSamplerError::OutputTooLarge
+            | LunaSamplerError::RootEvidenceUnavailable
             | LunaSamplerError::Superseded
             | LunaSamplerError::InputTooLarge
             | LunaSamplerError::QueueFull
@@ -154,12 +160,18 @@ impl SamplingExecution {
                 )
                 | ApiError::ContextWindowExceeded
                 | ApiError::ResponseIncomplete(_)
+                | ApiError::SpendLimitExceeded(_)
                 | ApiError::QuotaExceeded
                 | ApiError::UsageNotIncluded
+                | ApiError::SessionBudgetExceeded
                 | ApiError::RateLimit(_)
                 | ApiError::InvalidRequest { .. }
+                | ApiError::InvalidAudioInput { .. }
                 | ApiError::ModelNotFound { .. }
                 | ApiError::InvalidPrompt { .. }
+                | ApiError::InferenceHookDenied { .. }
+                | ApiError::AccessProgramNotEnabled { .. }
+                | ApiError::ContentPolicyViolation { .. }
                 | ApiError::MisalignmentPolicyViolation { .. }
                 | ApiError::CyberPolicy { .. }
                 | ApiError::BioPolicy { .. },
@@ -182,34 +194,24 @@ impl SamplingExecution {
         completion: &mut RetainedCompletion,
         telemetry: &mut SamplingTelemetry,
     ) -> Result<String, LunaSamplerError> {
-        let auth_changes = self
-            .config
-            .provider
-            .auth_manager()
-            .filter(|_| self.config.provider.info().auth.is_none())
-            .map(|manager| manager.auth_change_state_receiver());
-        let owner_generation = self.auth_owner_generation;
+        let owner = self.auth_owner.clone();
         let account_changed_error = || {
             LunaSamplerError::Provider(
                 std::io::Error::other("account changed during Luna classification").into(),
             )
         };
         let ensure_account_owner = || {
-            if auth_changes
-                .as_ref()
-                .map(|changes| changes.borrow().owner_generation)
-                != owner_generation
-            {
+            if owner.as_ref().is_some_and(|owner| !owner.is_current()) {
                 return Err(account_changed_error());
             }
             Ok(())
         };
-        let mut owner_changes = auth_changes.clone();
-        let owner_changed = async move {
-            let Some(changes) = owner_changes.as_mut() else {
+        let owner_changed = async {
+            let Some(owner) = owner.as_ref() else {
                 return std::future::pending::<()>().await;
             };
-            while Some(changes.borrow_and_update().owner_generation) == owner_generation {
+            let mut changes = owner.changes();
+            while owner.is_current() {
                 if changes.changed().await.is_err() {
                     break;
                 }
@@ -244,6 +246,12 @@ impl SamplingExecution {
                     return Err(error);
                 }
             };
+            if owner
+                .as_ref()
+                .is_some_and(|owner| lease.auth_owner.as_ref() != Some(owner))
+            {
+                return Err(account_changed_error());
+            }
             // Omitted programs need no auth lookup, which can refresh credentials.
             self.request.access_programs = match self.cyber_access_program {
                 None => None,
@@ -316,7 +324,12 @@ impl SamplingExecution {
                 }
             };
 
-            let mut response = PendingResponse::new(stream, lease, self.config.metrics.clone());
+            let mut response = PendingResponse::new(
+                stream,
+                lease,
+                self.config.metrics.clone(),
+                self.usage.clone(),
+            );
             let mut output = String::new();
             while let Some(event) = tokio::select! {
                 biased;
@@ -372,7 +385,13 @@ impl SamplingExecution {
                         }
                     }
                     ResponseEvent::Completed { token_usage, .. } => {
-                        response.reuse(token_usage.as_ref()).await;
+                        completion.reported_tokens = token_usage
+                            .as_ref()
+                            .and_then(|usage| {
+                                usize::try_from(usage.tokens_in_context_window()).ok()
+                            })
+                            .filter(|tokens| *tokens > 0);
+                        response.reuse().await;
                         if !output.is_empty() {
                             return Ok(output);
                         }

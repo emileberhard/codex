@@ -2,12 +2,14 @@
 //! Pipes bounded rollout batches into short SQLite transactions, committing each checkpoint.
 
 use std::path::Path;
+use std::path::PathBuf;
 
 use codex_protocol::ThreadId;
 
 use super::super::LocalThreadStore;
 use super::super::thread_history::RolloutProjectionStep;
 use super::super::thread_history::apply_projection;
+use super::ProjectionRollout;
 use super::read_projection_batches;
 use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
@@ -26,21 +28,22 @@ pub(super) enum ProjectionMessage {
 pub(super) async fn read_and_apply(
     store: &LocalThreadStore,
     thread_id: ThreadId,
-    rollout_path: &Path,
+    rollout: ProjectionRollout,
     start_offset: u64,
     expected_ordinal: u64,
     initial_ordinal: u64,
     subagent_history_start_ordinal: Option<u64>,
 ) -> ThreadStoreResult<()> {
-    let path = rollout_path.to_path_buf();
+    let rollout_path = rollout.path.clone();
     read_and_apply_with(
         store,
         thread_id,
+        rollout_path,
         start_offset,
         initial_ordinal,
         move |is_cancelled, emit| {
             read_projection_batches(
-                &path,
+                &rollout,
                 start_offset,
                 expected_ordinal,
                 thread_id,
@@ -56,6 +59,7 @@ pub(super) async fn read_and_apply(
 pub(in crate::local) async fn read_and_apply_with(
     store: &LocalThreadStore,
     thread_id: ThreadId,
+    rollout_path: PathBuf,
     start_offset: u64,
     initial_ordinal: u64,
     read: impl FnOnce(
@@ -88,7 +92,15 @@ pub(in crate::local) async fn read_and_apply_with(
         };
         let _ = sender.blocking_send(completion);
     });
-    let result = apply_batches(store, thread_id, start_offset, initial_ordinal, receiver).await;
+    let result = apply_batches(
+        store,
+        thread_id,
+        &rollout_path,
+        start_offset,
+        initial_ordinal,
+        receiver,
+    )
+    .await;
     // apply_batches drops the receiver on error, unblocking any pending producer send.
     drop(keep_running);
     worker.await.map_err(|err| ThreadStoreError::Internal {
@@ -100,6 +112,7 @@ pub(in crate::local) async fn read_and_apply_with(
 pub(super) async fn apply_batches(
     store: &LocalThreadStore,
     thread_id: ThreadId,
+    rollout_path: &Path,
     mut start_offset: u64,
     initial_ordinal: u64,
     mut receiver: tokio::sync::mpsc::Receiver<ProjectionMessage>,
@@ -114,6 +127,7 @@ pub(super) async fn apply_batches(
                 apply_projection(
                     store,
                     thread_id,
+                    Some(rollout_path),
                     start_offset,
                     next_offset,
                     initial_ordinal,

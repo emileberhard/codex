@@ -27,7 +27,9 @@ fn legacy_durable_request_keeps_its_fingerprint_shape() {
         "responsesapi_client_metadata": null,
     });
     let mut legacy = legacy;
-    legacy["input"] = serde_json::to_value(codex_protocol::turn_input::TurnInput::UserInput {
+    legacy["input"] = serde_json::to_value(codex_protocol::turn_input::TurnInput::<
+        codex_protocol::user_input::UserInput,
+    >::UserInput {
         content: Vec::new(),
         client_id: Some("legacy-input".into()),
     })
@@ -52,6 +54,7 @@ fn durable_request_recovers_user_identity_and_metadata_patch() {
         .unwrap(),
         start: Default::default(),
         additional_context: Default::default(),
+        clears_additional_context: false,
         responsesapi_client_metadata: Some(HashMap::from([("old".into(), "kept".into())])),
         responsesapi_client_metadata_patch: Some(HashMap::from([("new".into(), "added".into())])),
     };

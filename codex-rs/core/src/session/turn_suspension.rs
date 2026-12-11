@@ -1,12 +1,14 @@
 // Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use super::handlers;
 use super::session::Session;
-use super::turn::run_hooks_and_record_inputs;
+use super::turn::run_hooks_and_record_input_entries;
 use crate::state::TaskKind;
+use crate::thread_manager::AgentTreeShutdownFailure;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::turn_input::SuspendTurnOutcome;
 use codex_thread_store::PersistContext;
 use std::sync::Arc;
@@ -38,10 +40,15 @@ pub(super) async fn suspend_turn_and_shutdown(
     if session
         .services
         .local_agent_runtime
-        .list_active_agent_subtree_thread_ids(session.thread_id)
-        .await?
-        .len()
-        > 1
+        .suspension_root()
+        .is_none()
+        && session
+            .services
+            .local_agent_runtime
+            .list_active_agent_subtree_thread_ids(session.thread_id)
+            .await?
+            .len()
+            > 1
     {
         return Ok(SuspendTurnOutcome::HasLiveDescendants);
     }
@@ -85,6 +92,8 @@ pub(super) async fn suspend_turn_and_shutdown(
         CodexErr::Fatal("accepted turn suspension had no running task".to_string())
     })?;
     let turn_id = task.turn_context.sub_id.clone();
+    // A suspended task emits no terminal outcome.
+    drop(task.outcome_handoff);
     // Normal shutdown records a terminal turn event, preventing another worker from
     // recovering this turn under its original ID. Cancel the task without that event.
     task.cancellation_token.cancel();
@@ -112,29 +121,38 @@ pub(super) async fn suspend_turn_and_shutdown(
         }
     }
     session.reconcile_mailbox_before_consumption().await?;
+    // Save any initial input the task had not claimed so a new worker can recover the turn.
+    let recorded = session
+        .record_pending_initial_input(
+            &task.turn_context,
+            &turn.turn_state,
+            /*abort_reason*/ None,
+        )
+        .await;
     let pending_input = session.input_queue.take_restart_input(&turn).await?;
-    run_hooks_and_record_inputs(
+    run_hooks_and_record_input_entries(
         session,
         &task.turn_context,
         &task.turn_context.capture_current_model_info(),
+        /*initial_input*/ None,
         &pending_input,
         PersistContext::Standard,
     )
-    .await;
+    .await?;
     session.input_queue.clear_pending(&turn).await;
 
     // Stop all producers before flushing their final history and closing its writer.
     // If either persistence step fails, do not report success: the current worker
     // retains ownership until worker-failure recovery can take responsibility.
     handlers::shutdown_session_runtime(session).await;
-    live_thread
-        .flush()
-        .await
-        .map_err(|error| CodexErr::Fatal(format!("flush after turn suspension failed: {error}")))?;
-    live_thread
-        .shutdown()
-        .await
-        .map_err(|error| CodexErr::Fatal(format!("close suspended turn writer failed: {error}")))?;
+    live_thread.flush().await.map_err(|error| {
+        CodexErr::Fatal(format!("flush after root turn suspension failed: {error}"))
+    })?;
+    live_thread.shutdown().await.map_err(|error| {
+        CodexErr::Fatal(format!("close suspended root turn writer failed: {error}"))
+    })?;
+    recorded?;
+    crate::agent::turn_metrics::record_suspension(&task.turn_context);
     // Announce completion only after extension cleanup and writer closure so a
     // replacement worker cannot write the same thread concurrently.
     session
@@ -144,4 +162,60 @@ pub(super) async fn suspend_turn_and_shutdown(
         })
         .await;
     Ok(SuspendTurnOutcome::Suspended { turn_id })
+}
+
+pub(super) async fn stop_tree_member(session: &Arc<Session>) -> bool {
+    let runtime = &session.services.local_agent_runtime;
+    let submission_id = super::new_submission_id();
+    if let Some(root) = runtime.suspension_root()
+        && session.live_thread().is_some()
+        && (root == session.thread_id
+            || session
+                .multi_agent_version()
+                .is_some_and(MultiAgentVersion::uses_v2_runtime)
+                && session
+                    .state
+                    .lock()
+                    .await
+                    .session_configuration
+                    .session_source
+                    .get_agent_path()
+                    .is_some())
+    {
+        let active_turn_id = session
+            .active_turn
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|turn| turn.task.as_ref())
+            .map(|task| task.turn_context.sub_id.clone());
+        let outcome = match active_turn_id {
+            Some(turn_id) => {
+                suspend_turn_and_shutdown(session, submission_id.clone(), &turn_id).await
+            }
+            None => Ok(SuspendTurnOutcome::NotActive),
+        };
+        match outcome {
+            Ok(SuspendTurnOutcome::Suspended { turn_id }) => {
+                runtime.record_suspended_turn(session.thread_id, turn_id);
+                return true;
+            }
+            Ok(
+                SuspendTurnOutcome::NotActive
+                | SuspendTurnOutcome::UnsupportedTask
+                | SuspendTurnOutcome::TurnChanged { .. }
+                | SuspendTurnOutcome::HasLiveDescendants,
+            ) => {}
+            Err(error) => {
+                runtime.record_shutdown_failure(AgentTreeShutdownFailure::operation_failed(
+                    "tree_suspension",
+                    "suspend_regular_turn",
+                    Some(session.thread_id),
+                    "suspension_failed",
+                ));
+                warn!(thread_id = %session.thread_id, %error, "failed to suspend agent turn");
+            }
+        }
+    }
+    handlers::shutdown(session, submission_id).await
 }

@@ -17,6 +17,7 @@ fn failed_turn_does_not_overwrite_output_last_message_file() {
             "thread-1".to_string(),
             "turn-1".to_string(),
             ThreadItemPayload::AgentMessage {
+                moderation: None,
                 id: "msg-1".to_string(),
                 text: "partial answer".to_string(),
                 phase: None,
@@ -37,6 +38,7 @@ fn failed_turn_does_not_overwrite_output_last_message_file() {
             thread_id: "thread-1".to_string(),
             turn: codex_app_server_protocol::Turn {
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: Vec::new(),
@@ -57,7 +59,8 @@ fn failed_turn_does_not_overwrite_output_last_message_file() {
     assert_eq!(status, CodexStatus::InitiateShutdown);
     assert_eq!(processor.final_message(), None);
 
-    EventProcessor::print_final_output(&mut processor);
+    let output = BoundOutput::open(&output_path).expect("bind output");
+    EventProcessor::print_final_output(&mut processor, Some(output)).expect("print final output");
 
     assert_eq!(
         std::fs::read_to_string(&output_path).expect("read output file"),
@@ -103,6 +106,7 @@ fn mcp_tool_call_result_preserves_meta_in_jsonl_event() {
             ThreadItemPayload::McpToolCall {
                 id: "mcp-1".to_string(),
                 server: "search service".to_string(),
+                environment_id: None,
                 tool: "web_run".to_string(),
                 status: McpToolCallStatus::Completed,
                 arguments: json!({"search_query": [{"q": "OpenAI Codex CLI documentation"}]}),

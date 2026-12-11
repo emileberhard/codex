@@ -19,6 +19,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio_tungstenite::tungstenite::Message;
 
+use super::LabelVerification;
 use super::SessionCollection;
 use super::lookup;
 use crate::app_server_session::AppServerSession;
@@ -54,7 +55,7 @@ async fn lookup_name(
     name: &str,
     collections: &[SessionCollection],
     mode: ThreadParamsMode,
-    model_provider: Option<&str>,
+    model_provider: Option<Vec<String>>,
 ) -> color_eyre::Result<Option<codex_app_server_protocol::Thread>> {
     let mut app_server = AppServerSession::new(
         crate::backend_id::BackendId::new(),
@@ -70,6 +71,7 @@ async fn lookup_name(
         collections,
         &[resume_source_kinds(/*include_non_interactive*/ false)],
         model_provider,
+        LabelVerification::ReadThread,
     )
     .await?;
     app_server.shutdown().await?;
@@ -95,14 +97,14 @@ fn thread_metadata(
     let created_at = chrono::DateTime::parse_from_rfc3339("2025-02-01T10:00:00Z")
         .expect("timestamp should parse")
         .with_timezone(&chrono::Utc);
-    let mut builder = ThreadMetadataBuilder::new(
+    let builder = ThreadMetadataBuilder::new(
         thread_id,
         rollout_path,
         created_at,
         serde_json::from_value(serde_json::json!("cli"))
             .expect("cli session source should deserialize"),
-    );
-    builder.cwd = config.codex_home.join("project").to_path_buf();
+    )
+    .with_cwd(config.codex_home.join("project").to_path_buf());
     let mut metadata = builder.build(config.model_provider_id.as_str());
     metadata.title = title.to_string();
     metadata.first_user_message = Some("preview text".to_string());
@@ -230,7 +232,7 @@ async fn resolves_name_and_preview_from_server_list() -> color_eyre::Result<()> 
         "saved-session",
         &[SessionCollection::Active],
         ThreadParamsMode::Embedded,
-        Some(&config.model_provider_id),
+        Some(vec![config.model_provider_id.clone()]),
     )
     .await?;
     let preview = lookup_name(
@@ -238,7 +240,7 @@ async fn resolves_name_and_preview_from_server_list() -> color_eyre::Result<()> 
         "preview text",
         &[SessionCollection::Active],
         ThreadParamsMode::Embedded,
-        Some(&config.model_provider_id),
+        Some(vec![config.model_provider_id.clone()]),
     )
     .await?;
     let switched_provider = lookup_name(
@@ -246,7 +248,7 @@ async fn resolves_name_and_preview_from_server_list() -> color_eyre::Result<()> 
         "saved-session",
         &[SessionCollection::Active],
         ThreadParamsMode::Embedded,
-        Some(&other_config.model_provider_id),
+        Some(vec![other_config.model_provider_id.clone()]),
     )
     .await?;
     let remote = lookup_name(
@@ -317,7 +319,8 @@ async fn rejects_duplicate_labels_across_server_pages() -> color_eyre::Result<()
         "same-label",
         &[SessionCollection::Active],
         &[resume_source_kinds(/*include_non_interactive*/ false)],
-        Some(&config.model_provider_id),
+        Some(vec![config.model_provider_id.clone()]),
+        LabelVerification::ReadThread,
     )
     .await
     .expect_err("duplicate labels should require an ID");
@@ -327,7 +330,8 @@ async fn rejects_duplicate_labels_across_server_pages() -> color_eyre::Result<()
         "other-1",
         &[SessionCollection::Active],
         &[resume_source_kinds(/*include_non_interactive*/ false)],
-        Some(&config.model_provider_id),
+        Some(vec![config.model_provider_id.clone()]),
+        LabelVerification::ReadThread,
     )
     .await?;
     app_server.shutdown().await?;
@@ -408,7 +412,7 @@ async fn skips_stale_listed_thread_before_valid_label() -> color_eyre::Result<()
         "same-label",
         &[SessionCollection::Active],
         ThreadParamsMode::Embedded,
-        Some(&config.model_provider_id),
+        Some(vec![config.model_provider_id.clone()]),
     )
     .await?;
     assert_eq!(found.map(|thread| thread.id), Some(valid_id.to_string()));
@@ -449,6 +453,8 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
     for (mode, next_cursor) in [
         (ThreadParamsMode::Remote, None),
         (ThreadParamsMode::Embedded, None),
+        (ThreadParamsMode::Cloud, Some("unique".into())),
+        (ThreadParamsMode::Cloud, Some("duplicate".into())),
         (
             ThreadParamsMode::Remote,
             Some("2025-02-01T10:00:00Z".to_string()),
@@ -468,6 +474,7 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
         let unreadable_id = ThreadId::new();
         unreadable.id = unreadable_id.to_string();
         let paginated = next_cursor.is_some();
+        let duplicate = next_cursor.as_deref() == Some("duplicate");
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -493,7 +500,11 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
                             request.params.as_ref().unwrap()["useStateDbOnly"],
                             json!(true)
                         );
-                        let data = if last_page {
+                        let data = if mode == ThreadParamsMode::Cloud && !last_page {
+                            vec![listed_for_server.clone()]
+                        } else if last_page && duplicate {
+                            vec![unreadable.clone()]
+                        } else if last_page {
                             Vec::new()
                         } else {
                             vec![unreadable.clone(), listed_for_server.clone()]
@@ -501,6 +512,7 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
                         let cursor = if last_page { None } else { next_cursor.clone() };
                         json!({"id": request.id, "result": {"data": data, "nextCursor": cursor}})
                     }
+                    "thread/read" if mode == ThreadParamsMode::Cloud => panic!("unattached read"),
                     "thread/read"
                         if request.params.as_ref().unwrap()["threadId"] == unreadable.id =>
                     {
@@ -528,6 +540,7 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
             }
         });
         let client = RemoteAppServerClient::connect(RemoteAppServerConnectArgs {
+            required_human_approval: true,
             endpoint: RemoteAppServerEndpoint::WebSocket {
                 websocket_url: url,
                 auth_token: None,
@@ -545,13 +558,30 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
             codex_app_server_client::AppServerClient::Remote(client),
             mode,
         );
+        if mode == ThreadParamsMode::Cloud {
+            let target =
+                crate::lookup_startup_resume_target(&mut remote, &config, "saved-session").await;
+            if duplicate {
+                assert!(matches!(
+                    target
+                        .unwrap_err()
+                        .downcast_ref::<super::AmbiguousSessionName>(),
+                    Some(super::AmbiguousSessionName::Multiple { .. })
+                ));
+            } else {
+                assert_eq!(target?.unwrap().thread_id, thread_id);
+            }
+            server.await?;
+            continue;
+        }
         let found = lookup(
             &mut remote,
             config.codex_home.as_path(),
             "saved-session",
             &[SessionCollection::Active],
             &[resume_source_kinds(/*include_non_interactive*/ false)],
-            /*model_provider*/ None,
+            /*model_providers*/ None,
+            LabelVerification::ReadThread,
         )
         .await;
         if unverified_pagination {

@@ -12,6 +12,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::turn_input::TurnInput;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnInputSubmission;
+use codex_user_input::ResolvedUserInput;
 use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
@@ -20,6 +21,7 @@ use std::collections::HashMap;
 mod control;
 mod request;
 
+use crate::codex_thread::resolve_client_turn_input;
 use request::DurableInputRequest;
 use request::settings_fingerprint;
 
@@ -57,7 +59,7 @@ impl AcceptedInput {
             Self::Accepted { submission, .. } => match submission {
                 TurnInputSubmission::Started { turn_id, .. }
                 | TurnInputSubmission::Steered { turn_id, .. } => Some(turn_id),
-                TurnInputSubmission::NotSubmitted { .. } => None,
+                TurnInputSubmission::Accepted | TurnInputSubmission::NotSubmitted { .. } => None,
             },
             Self::Rejected => None,
         }
@@ -70,8 +72,27 @@ pub(super) struct PreparedInputAcceptance {
     request: DurableInputRequest,
 }
 
+fn client_input(input: &TurnInput<ResolvedUserInput>) -> TurnInput {
+    match input {
+        TurnInput::UserInput { content, client_id } => TurnInput::UserInput {
+            content: content
+                .iter()
+                .map(ResolvedUserInput::to_user_input)
+                .collect(),
+            client_id: client_id.clone(),
+        },
+        TurnInput::ResponseItem(item) => TurnInput::ResponseItem(item.clone()),
+        TurnInput::AnnotatedResponseItem(item) => TurnInput::AnnotatedResponseItem(item.clone()),
+        TurnInput::InterAgentCommunication(message) => {
+            TurnInput::InterAgentCommunication(message.clone())
+        }
+    }
+}
+
 impl PreparedInputAcceptance {
-    pub(super) fn prepare(request: &TurnInputRequest) -> CodexResult<Option<Self>> {
+    pub(super) fn prepare(
+        request: &TurnInputRequest<ResolvedUserInput>,
+    ) -> CodexResult<Option<Self>> {
         let TurnInput::UserInput {
             client_id: Some(client_id),
             ..
@@ -86,11 +107,15 @@ impl PreparedInputAcceptance {
         }
         let settings = settings_fingerprint(&request.thread_settings)?;
         let request = DurableInputRequest {
-            input: request.input.clone(),
+            input: client_input(&request.input),
             user_item_uuid: request.user_item_uuid,
             settings,
             start: request.start.clone(),
-            additional_context: request.additional_context.clone(),
+            additional_context: request.additional_context.clone().unwrap_or_default(),
+            clears_additional_context: request
+                .additional_context
+                .as_ref()
+                .is_some_and(std::collections::BTreeMap::is_empty),
             responsesapi_client_metadata: request.responsesapi_client_metadata.replacement.clone(),
             responsesapi_client_metadata_patch: request.responsesapi_client_metadata.patch.clone(),
         };
@@ -191,6 +216,11 @@ impl PreparedInputAcceptance {
                     "cannot persist rejected input as accepted".to_string(),
                 ));
             }
+            TurnInputSubmission::Accepted => {
+                return Err(CodexErr::Fatal(
+                    "identified user input cannot be delivered as agent mail".to_string(),
+                ));
+            }
         };
         let accepted = InputAcceptance {
             thread_id: session.thread_id,
@@ -201,7 +231,12 @@ impl PreparedInputAcceptance {
             root_turn_id,
             request: serde_json::to_value(&self.request)
                 .map_err(|error| CodexErr::Fatal(error.to_string()))?,
-            context: context.to_turn_context_item(),
+            context: context.context_item_with_mode(
+                context
+                    .initial_settings
+                    .active_collaboration_mode(/*previous*/ None)
+                    .map(|_| context.collaboration_mode()),
+            ),
         };
         if serde_json::to_vec(&accepted)
             .map_err(|error| CodexErr::Fatal(error.to_string()))?
@@ -517,7 +552,7 @@ impl Session {
     pub(super) async fn pending_accepted_requests(
         &self,
         turn_id: &str,
-    ) -> CodexResult<Vec<TurnInputRequest>> {
+    ) -> CodexResult<Vec<TurnInputRequest<ResolvedUserInput>>> {
         if !self.load_input_acceptances().await? {
             return Ok(Vec::new());
         }
@@ -549,31 +584,38 @@ impl Session {
             })?;
         let pending =
             input_acceptance_states(&history.items, self.thread_id).map_err(CodexErr::Fatal)?;
-        let acceptances = self.input_queue.acceptances.lock().await;
-        pending
-            .into_iter()
-            .filter(|state| {
-                state.acceptance.turn_id == turn_id
-                    && !state.recorded
-                    && !state.rejected
-                    && !state.terminal
-                    && !acceptances
-                        .live_inputs
-                        .contains(&state.acceptance.client_id)
-            })
-            .map(|state| {
-                let accepted = state.acceptance;
-                let request: DurableInputRequest = serde_json::from_value(accepted.request.clone())
-                    .map_err(|error| CodexErr::Fatal(error.to_string()))?;
-                request.into_request()
-            })
-            .collect()
+        let requests = {
+            let acceptances = self.input_queue.acceptances.lock().await;
+            pending
+                .into_iter()
+                .filter(|state| {
+                    state.acceptance.turn_id == turn_id
+                        && !state.recorded
+                        && !state.rejected
+                        && !state.terminal
+                        && !acceptances
+                            .live_inputs
+                            .contains(&state.acceptance.client_id)
+                })
+                .map(|state| {
+                    let request: DurableInputRequest =
+                        serde_json::from_value(state.acceptance.request.clone())
+                            .map_err(|error| CodexErr::Fatal(error.to_string()))?;
+                    request.into_request()
+                })
+                .collect::<CodexResult<Vec<_>>>()?
+        };
+        let mut resolved = Vec::with_capacity(requests.len());
+        for request in requests {
+            resolved.push(resolve_client_turn_input(request).await?);
+        }
+        Ok(resolved)
     }
 
     pub(super) async fn input_acceptance_recovery(
         &self,
         client_id: &str,
-    ) -> CodexResult<Option<(String, TurnInputRequest)>> {
+    ) -> CodexResult<Option<(String, TurnInputRequest<ResolvedUserInput>)>> {
         if self
             .input_queue
             .acceptances
@@ -618,7 +660,8 @@ impl Session {
         request.thread_settings.effort = Some(accepted.context.effort.clone());
         request.thread_settings.approval_policy = Some(accepted.context.approval_policy);
         request.thread_settings.approvals_reviewer = accepted.context.approvals_reviewer;
-        request.thread_settings.permission_profile = Some(accepted.context.permission_profile());
+        request.thread_settings.permission_profile =
+            Some(accepted.context.permission_profile.clone());
         request.thread_settings.active_permission_profile =
             accepted.context.active_permission_profile.clone();
         request.thread_settings.collaboration_mode = accepted.context.collaboration_mode.clone();
@@ -627,8 +670,11 @@ impl Session {
             content: Vec::new(),
             client_id: None,
         };
-        request.additional_context.clear();
-        Ok(Some((turn_id.clone(), request)))
+        request.additional_context = None;
+        Ok(Some((
+            turn_id.clone(),
+            resolve_client_turn_input(request).await?,
+        )))
     }
 
     pub(crate) async fn record_input_disposition(

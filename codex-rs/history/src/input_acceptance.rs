@@ -196,31 +196,46 @@ pub fn input_acceptance_states(
             {
                 latest_fence = Some(index)
             }
-            RolloutItem::EventMsg(EventMsg::UserMessage(item)) => {
+            RolloutItem::EventMsg {
+                event: EventMsg::UserMessage(item),
+                ..
+            } => {
                 if let Some(client_id) = &item.client_id {
                     recorded.insert(client_id.as_str(), index);
                 }
             }
-            RolloutItem::EventMsg(EventMsg::ItemCompleted(event)) => {
+            RolloutItem::EventMsg {
+                event: EventMsg::ItemCompleted(event),
+                ..
+            } => {
                 if let TurnItem::UserMessage(item) = &event.item
                     && let Some(client_id) = &item.client_id
                 {
                     recorded.insert(client_id.as_str(), index);
                 }
             }
-            RolloutItem::EventMsg(EventMsg::TurnStarted(event)) => {
+            RolloutItem::EventMsg {
+                event: EventMsg::TurnStarted(event),
+                ..
+            } => {
                 turns.entry(&event.turn_id).or_default().suspended = false;
                 if latest_start.is_some_and(|(turn_id, _)| turn_id != event.turn_id) {
                     previous_distinct_start = latest_start;
                 }
                 latest_start = Some((&event.turn_id, index));
             }
-            RolloutItem::EventMsg(EventMsg::TurnComplete(event)) => {
+            RolloutItem::EventMsg {
+                event: EventMsg::TurnComplete(event),
+                ..
+            } => {
                 let turn = turns.entry(&event.turn_id).or_default();
                 turn.terminal = true;
                 turn.finished = true;
             }
-            RolloutItem::EventMsg(EventMsg::TurnAborted(event)) => {
+            RolloutItem::EventMsg {
+                event: EventMsg::TurnAborted(event),
+                ..
+            } => {
                 if let Some(turn_id) = &event.turn_id {
                     let turn = turns.entry(turn_id).or_default();
                     if !turn.suspended
@@ -233,7 +248,10 @@ pub fn input_acceptance_states(
                     latest_fence = Some(index);
                 }
             }
-            RolloutItem::EventMsg(EventMsg::ThreadRolledBack(_)) => latest_fence = Some(index),
+            RolloutItem::EventMsg {
+                event: EventMsg::ThreadRolledBack(_),
+                ..
+            } => latest_fence = Some(index),
             _ => {}
         }
     }

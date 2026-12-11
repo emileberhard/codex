@@ -14,6 +14,7 @@
 //! is a stop-gap that prevents additional local persistence writes from slipping
 //! in unnoticed.
 
+use codex_protocol::ContextWindowId;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -41,6 +42,8 @@ use codex_app_server_protocol::ThreadDeleteResponse;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadListResponse;
+use codex_app_server_protocol::ThreadReadParams;
+use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadSectionCreateParams;
 use codex_app_server_protocol::ThreadSectionDeleteParams;
@@ -193,6 +196,47 @@ async fn thread_start_defaults_to_legacy_without_history_list_support() -> Resul
 }
 
 #[tokio::test]
+async fn thread_read_skips_stored_lookup_for_ephemeral_threads() -> Result<()> {
+    let codex_home = TempDir::new()?;
+    let store_id = Uuid::new_v4().to_string();
+    create_config_toml_with_thread_store(codex_home.path(), "http://127.0.0.1:1", &store_id)?;
+    let store = InMemoryThreadStore::for_id(store_id.clone());
+    let _in_memory_store = InMemoryThreadStoreId { store_id };
+    let client = start_in_process_server(codex_home.path()).await?;
+
+    let started = client
+        .request(ClientRequest::ThreadStart {
+            request_id: RequestId::Integer(1),
+            params: ThreadStartParams {
+                ephemeral: Some(true),
+                ..Default::default()
+            },
+        })
+        .await?
+        .expect("thread/start should succeed");
+    let ThreadStartResponse { thread, .. } = serde_json::from_value(started)?;
+
+    let reads_before = store.calls().await.read_thread;
+    let response = client
+        .request(ClientRequest::ThreadRead {
+            request_id: RequestId::Integer(2),
+            params: ThreadReadParams {
+                thread_id: thread.id.clone(),
+                include_turns: false,
+            },
+        })
+        .await?
+        .expect("thread/read should return live metadata");
+    let ThreadReadResponse { thread: read, .. } = serde_json::from_value(response)?;
+    assert_eq!(read.id, thread.id);
+    assert!(read.ephemeral);
+    assert_eq!(store.calls().await.read_thread, reads_before);
+
+    client.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn attached_threads_require_store_owned_persistence() -> Result<()> {
     let codex_home = TempDir::new()?;
     let store_id = Uuid::new_v4().to_string();
@@ -256,6 +300,9 @@ async fn thread_list_repeated_cursor_returns_internal_error() -> Result<()> {
             request_id: RequestId::Integer(1),
             params: ThreadListParams {
                 include_completion_times: None,
+                include_attached_threads: false,
+                current_account_only: false,
+                included_thread_ids: None,
                 excluded_thread_ids: None,
                 attached_to_thread_id: None,
                 originators: None,
@@ -300,8 +347,10 @@ async fn thread_list_repeated_cursor_returns_internal_error() -> Result<()> {
             multi_agent_version: None,
             history_mode: Default::default(),
             history_base: None,
+            last_inherited_turn_id: None,
+            inherited_history_visibility: Default::default(),
             subagent_history_start_ordinal: None,
-            initial_window_id: Uuid::now_v7().to_string(),
+            initial_window_id: ContextWindowId::new_uuid_v7(),
             runtime_workspace_roots: None,
             metadata: ThreadPersistenceMetadata {
                 cwd: Some(codex_home.path().to_path_buf()),
@@ -316,6 +365,9 @@ async fn thread_list_repeated_cursor_returns_internal_error() -> Result<()> {
             request_id: RequestId::Integer(2),
             params: ThreadListParams {
                 include_completion_times: None,
+                include_attached_threads: false,
+                current_account_only: false,
+                included_thread_ids: None,
                 excluded_thread_ids: None,
                 attached_to_thread_id: None,
                 originators: None,
@@ -500,6 +552,9 @@ async fn thread_delete_with_non_local_thread_store_does_not_create_local_persist
             request_id: RequestId::Integer(3),
             params: ThreadListParams {
                 include_completion_times: None,
+                include_attached_threads: false,
+                current_account_only: false,
+                included_thread_ids: None,
                 excluded_thread_ids: None,
                 attached_to_thread_id: None,
                 originators: None,
@@ -548,8 +603,10 @@ async fn thread_delete_with_non_local_thread_store_does_not_create_local_persist
             multi_agent_version: None,
             history_mode: Default::default(),
             history_base: None,
+            last_inherited_turn_id: None,
+            inherited_history_visibility: Default::default(),
             subagent_history_start_ordinal: None,
-            initial_window_id: Uuid::now_v7().to_string(),
+            initial_window_id: ContextWindowId::new_uuid_v7(),
             runtime_workspace_roots: None,
             metadata: ThreadPersistenceMetadata {
                 cwd: Some(codex_home.path().to_path_buf()),
@@ -734,7 +791,10 @@ async fn delete_thread(
     let response = client
         .request(ClientRequest::ThreadDelete {
             request_id: RequestId::Integer(request_id),
-            params: ThreadDeleteParams { thread_id },
+            params: ThreadDeleteParams {
+                thread_id,
+                saved_side_chat_ids: None,
+            },
         })
         .await?
         .map_err(|error| anyhow::anyhow!("thread/delete failed: {}", error.message))?;

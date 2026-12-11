@@ -595,7 +595,7 @@ pub struct HookMetadata {
     pub timeout_sec: u64,
     pub status_message: Option<String>,
     /// Configured `additionalContext` spill threshold.
-    /// `null` uses 2,500 tokens; `0` disables spilling.
+    /// `null` uses 2,500 approximate tokens. Only command hooks support `0` (no spill) or values above 10,000.
     pub additional_context_limit: Option<usize>,
     pub source_path: AbsolutePathBuf,
     pub source: HookSource,
@@ -882,7 +882,7 @@ pub struct PluginInterface {
     pub privacy_policy_url: Option<String>,
     pub terms_of_service_url: Option<String>,
     /// Starter prompts for the plugin. Capped at 3 entries with a maximum of
-    /// 128 characters per entry.
+    /// 512 characters per entry.
     pub default_prompt: Option<Vec<String>>,
     pub brand_color: Option<String>,
     /// Local composer icon path, resolved from the installed plugin package.

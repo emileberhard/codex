@@ -18,7 +18,6 @@ use crate::endpoint::realtime_websocket::protocol::RealtimeOutputModality;
 use crate::endpoint::realtime_websocket::protocol::RealtimeSessionConfig;
 use crate::endpoint::realtime_websocket::protocol::RealtimeSessionMode;
 use crate::endpoint::realtime_websocket::protocol::RealtimeTranscriptEntry;
-use crate::endpoint::realtime_websocket::protocol::RealtimeVoice;
 use crate::endpoint::realtime_websocket::protocol::parse_realtime_event;
 use crate::endpoint::realtime_websocket::protocol_frameless_bidi::InputTurnBoundary;
 use crate::endpoint::realtime_websocket::protocol_frameless_bidi::input_turn_boundary;
@@ -41,7 +40,9 @@ use http::HeaderMap;
 use http::HeaderValue;
 use http::StatusCode;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -56,6 +57,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
+use tracing::instrument::WithSubscriber;
 use tracing::trace;
 use tracing::warn;
 use tungstenite::protocol::CloseFrame;
@@ -63,15 +65,14 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::protocol::frame::coding::CloseCode;
 use url::Url;
 
-const REALTIME_WIRE_LOG_TARGET: &str = "codex_api::realtime_websocket::wire";
+mod sideband;
 const OPENAI_REALTIME_API_BASE_URL: &str = "https://api.openai.com/v1";
 const MAX_FORWARDED_INPUT_TURN_BYTES: usize = 8 * 1024;
-const MAX_ACTIVE_TRANSCRIPT_BYTES: usize = 8 * 1024;
-const TRUNCATED_TRANSCRIPT_PREFIX: &str = "…";
 
 struct WsStream {
     tx_command: mpsc::Sender<WsCommand>,
-    pump_task: tokio::task::JoinHandle<()>,
+    transport_task: tokio::task::JoinHandle<()>,
+    sideband_input_stop: Option<tokio::sync::watch::Sender<bool>>,
     terminal_policy_error: tokio::sync::watch::Receiver<Option<NetworkPolicyDenied>>,
 }
 
@@ -94,8 +95,10 @@ impl WsStream {
         let (tx_message, rx_message) = async_channel::unbounded::<Result<Message, WsError>>();
 
         let (terminal_policy_tx, terminal_policy_error) = tokio::sync::watch::channel(None);
-        let pump_task = tokio::spawn(async move {
+        let transport_task = tokio::spawn(async move {
             let mut inner = inner;
+            // Suppress raw frame traces only while polling realtime socket I/O.
+            let quiet = tracing::Dispatch::none();
             let report_write_policy_error = |error: &WsError| {
                 if let Some(denied) = codex_websocket_client::network_policy_denial(error) {
                     terminal_policy_tx.send_replace(Some(denied));
@@ -111,7 +114,7 @@ impl WsStream {
                         match command {
                             WsCommand::Send { message, tx_result } => {
                                 debug!("realtime websocket sending message");
-                                let result = inner.send(message).await;
+                                let result = inner.send(message).with_subscriber(quiet.clone()).await;
                                 let should_break = result.is_err();
                                 if let Err(err) = &result {
                                     error!("realtime websocket send failed: {err}");
@@ -124,7 +127,7 @@ impl WsStream {
                             }
                             WsCommand::Close { frame, tx_result } => {
                                 info!("realtime websocket sending close");
-                                let result = inner.send(Message::Close(frame)).await;
+                                let result = inner.send(Message::Close(frame)).with_subscriber(quiet.clone()).await;
                                 if let Err(err) = &result {
                                     error!("realtime websocket close failed: {err}");
                                     report_write_policy_error(err);
@@ -134,14 +137,14 @@ impl WsStream {
                             }
                         }
                     }
-                    message = inner.next() => {
+                    message = inner.next().with_subscriber(quiet.clone()) => {
                         let Some(message) = message else {
                             break;
                         };
                         match message {
                             Ok(Message::Ping(payload)) => {
                                 trace!(payload_len = payload.len(), "realtime websocket received ping");
-                                if let Err(err) = inner.send(Message::Pong(payload)).await {
+                                if let Err(err) = inner.send(Message::Pong(payload)).with_subscriber(quiet.clone()).await {
                                     error!("realtime websocket failed to send pong: {err}");
                                     terminal_policy_tx.send_replace(codex_websocket_client::network_policy_denial(&err));
                                     let _ = tx_message.send(Err(err)).await;
@@ -163,9 +166,8 @@ impl WsStream {
                                         );
                                     }
                                     Message::Close(frame) => info!(
-                                        "realtime websocket received close frame: code={:?} reason={:?}",
-                                        frame.as_ref().map(|frame| frame.code),
-                                        frame.as_ref().map(|frame| frame.reason.as_str())
+                                        "realtime websocket received close frame: code={:?}",
+                                        frame.as_ref().map(|frame| frame.code)
                                     ),
                                     Message::Frame(_) => {
                                         trace!("realtime websocket received raw frame");
@@ -195,7 +197,8 @@ impl WsStream {
         (
             Self {
                 tx_command,
-                pump_task,
+                transport_task,
+                sideband_input_stop: None,
                 terminal_policy_error,
             },
             rx_message,
@@ -242,7 +245,7 @@ impl WsStream {
 
 impl Drop for WsStream {
     fn drop(&mut self) {
-        self.pump_task.abort();
+        self.transport_task.abort();
     }
 }
 
@@ -275,11 +278,9 @@ pub struct RealtimeTranscriptState {
 
 #[derive(Default)]
 struct ActiveTranscriptState {
-    entries: Vec<ActiveTranscriptEntry>,
-    last_frame: Option<TranscriptFrame>,
-    frame_sequence: u64,
-    input_last_raw_frame: Option<u64>,
-    output_last_raw_frame: Option<u64>,
+    entries: Vec<RealtimeTranscriptEntry>,
+    // Handoff input can echo an utterance already written to child history.
+    flushed_user_inputs: HashSet<u64>,
     new_input_entry: bool,
     new_output_entry: bool,
     output_open: bool,
@@ -290,35 +291,9 @@ struct ActiveTranscriptState {
 
 impl ActiveTranscriptState {
     fn take_entries(&mut self) -> Vec<RealtimeTranscriptEntry> {
-        self.input_last_raw_frame = None;
-        self.output_last_raw_frame = None;
-        self.entries
-            .drain(..)
-            .map(|entry| entry.transcript)
-            .collect()
+        self.flushed_user_inputs.clear();
+        std::mem::take(&mut self.entries)
     }
-}
-
-struct ActiveTranscriptEntry {
-    transcript: RealtimeTranscriptEntry,
-    last_raw_frame: Option<u64>,
-    truncated_prefix_bytes: usize,
-}
-
-impl ActiveTranscriptEntry {
-    fn retained_text(&self) -> &str {
-        if self.truncated_prefix_bytes > 0 {
-            &self.transcript.text[TRUNCATED_TRANSCRIPT_PREFIX.len()..]
-        } else {
-            &self.transcript.text
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-struct TranscriptFrame {
-    start_ms: u64,
-    end_ms: u64,
 }
 
 impl RealtimeWebsocketConnection {
@@ -471,7 +446,6 @@ impl RealtimeWebsocketWriter {
         initial_items: Vec<ConversationTextParams>,
         session_mode: RealtimeSessionMode,
         output_modality: RealtimeOutputModality,
-        voice: RealtimeVoice,
         delegation_ack_filler: Option<bool>,
     ) -> Result<(), ApiError> {
         let session_mode = normalized_session_mode(self.event_parser, session_mode);
@@ -481,7 +455,6 @@ impl RealtimeWebsocketWriter {
             initial_items,
             session_mode,
             output_modality,
-            voice,
             delegation_ack_filler,
         );
         self.send_json(&message).await
@@ -496,7 +469,6 @@ impl RealtimeWebsocketWriter {
                 serde_json::to_string(&RealtimeOutboundMessage::SessionClose).map_err(|err| {
                     ApiError::Stream(format!("failed to encode realtime request: {err}"))
                 })?;
-            trace!(target: REALTIME_WIRE_LOG_TARGET, "realtime websocket request: {payload}");
             if let Err(err) = self.stream.send(Message::Text(payload.into())).await
                 && !matches!(err, WsError::ConnectionClosed | WsError::AlreadyClosed)
             {
@@ -567,7 +539,6 @@ impl RealtimeWebsocketWriter {
     async fn send_json_frame(&self, message: &RealtimeOutboundMessage) -> Result<(), ApiError> {
         let payload = serde_json::to_string(message)
             .map_err(|err| ApiError::Stream(format!("failed to encode realtime request: {err}")))?;
-        debug!(?message, "realtime websocket request");
         self.send_payload(payload).await
     }
 
@@ -578,7 +549,6 @@ impl RealtimeWebsocketWriter {
             ));
         }
 
-        trace!(target: REALTIME_WIRE_LOG_TARGET, "realtime websocket request: {payload}");
         self.stream
             .send(Message::Text(payload.into()))
             .await
@@ -628,22 +598,11 @@ impl RealtimeWebsocketEvents {
 
             match msg {
                 Message::Text(text) => {
-                    trace!(target: REALTIME_WIRE_LOG_TARGET, "realtime websocket event: {text}");
                     if let Some(mut event) = parse_realtime_event(&text, self.event_parser) {
                         if matches!(&event, RealtimeEvent::SessionClosed { .. }) {
                             self.is_closed.store(true, Ordering::SeqCst);
                             return Ok(Some(event));
                         }
-                        let frame = if self.event_parser == RealtimeEventParser::FramelessBidi
-                            && matches!(
-                                event,
-                                RealtimeEvent::InputTranscriptDelta(_)
-                                    | RealtimeEvent::OutputTranscriptDelta(_)
-                            ) {
-                            serde_json::from_str::<TranscriptFrame>(&text).ok()
-                        } else {
-                            None
-                        };
                         let input_turn = if self.event_parser == RealtimeEventParser::FramelessBidi
                             && matches!(
                                 &event,
@@ -654,9 +613,8 @@ impl RealtimeWebsocketEvents {
                         } else {
                             None
                         };
-                        self.update_active_transcript(&mut event, frame, input_turn)
-                            .await;
-                        debug!(?event, "realtime websocket parsed event");
+                        self.update_active_transcript(&mut event, input_turn).await;
+                        debug!(bytes = text.len(), "realtime websocket parsed event");
                         return Ok(Some(event));
                     }
                     debug!("realtime websocket ignored unsupported text frame");
@@ -664,9 +622,8 @@ impl RealtimeWebsocketEvents {
                 Message::Close(frame) => {
                     self.is_closed.store(true, Ordering::SeqCst);
                     info!(
-                        "realtime websocket closed: code={:?} reason={:?}",
-                        frame.as_ref().map(|frame| frame.code),
-                        frame.as_ref().map(|frame| frame.reason.as_str())
+                        "realtime websocket closed: code={:?}",
+                        frame.as_ref().map(|frame| frame.code)
                     );
                     if self.event_parser != RealtimeEventParser::FramelessBidi {
                         return Ok(None);
@@ -674,8 +631,8 @@ impl RealtimeWebsocketEvents {
                     return match frame {
                         Some(frame) if frame.code == CloseCode::Normal => Ok(None),
                         Some(frame) => Err(ApiError::Stream(format!(
-                            "realtime websocket closed unexpectedly: code={:?} reason={:?}",
-                            frame.code, frame.reason
+                            "realtime websocket closed unexpectedly: code={:?}",
+                            frame.code
                         ))),
                         None => Err(ApiError::Stream(
                             "realtime websocket closed unexpectedly without a status code"
@@ -715,7 +672,6 @@ impl RealtimeWebsocketEvents {
     async fn update_active_transcript(
         &self,
         event: &mut RealtimeEvent,
-        frame: Option<TranscriptFrame>,
         input_turn: Option<InputTurnBoundary>,
     ) {
         let mut active_transcript = self.transcript_state.active.lock().await;
@@ -755,20 +711,9 @@ impl RealtimeWebsocketEvents {
             }
             Some(InputTurnBoundary::HandedOff(_)) | None => {}
         }
-        let frame_sequence = frame.map(|frame| {
-            // Both speakers in one frame have equal recency, regardless of wire event order.
-            // Count observed frames so reconnects do not depend on an absolute timestamp origin.
-            if active_transcript.last_frame != Some(frame) {
-                truncate_active_transcript(&mut active_transcript.entries);
-                active_transcript.frame_sequence += 1;
-                active_transcript.last_frame = Some(frame);
-            }
-            active_transcript.frame_sequence
-        });
         match event {
             RealtimeEvent::InputAudioSpeechStarted(_) => {
                 active_transcript.new_input_entry = true;
-                active_transcript.input_last_raw_frame = None;
             }
             RealtimeEvent::InputTranscriptDelta(RealtimeTranscriptDelta { delta, .. }) => {
                 let force_new = active_transcript.new_input_entry;
@@ -778,11 +723,9 @@ impl RealtimeWebsocketEvents {
                     delta,
                     force_new,
                     self.event_parser,
-                    frame_sequence,
                 );
                 if !delta.is_empty() || self.event_parser != RealtimeEventParser::FramelessBidi {
                     active_transcript.new_input_entry = false;
-                    active_transcript.input_last_raw_frame = frame_sequence;
                 }
             }
             RealtimeEvent::OutputTranscriptDelta(RealtimeTranscriptDelta { delta, .. }) => {
@@ -793,50 +736,41 @@ impl RealtimeWebsocketEvents {
                     delta,
                     force_new,
                     self.event_parser,
-                    frame_sequence,
                 );
                 if !delta.is_empty() || self.event_parser != RealtimeEventParser::FramelessBidi {
                     active_transcript.new_output_entry = false;
                     active_transcript.output_open = true;
-                    active_transcript.output_last_raw_frame = frame_sequence;
                 }
             }
             RealtimeEvent::InputTranscriptDone(done) => {
                 let force_new = active_transcript.new_input_entry;
-                let last_raw_frame = active_transcript.input_last_raw_frame;
                 apply_transcript_done(
                     &mut active_transcript.entries,
                     "user",
                     &done.text,
                     force_new,
                     self.event_parser,
-                    last_raw_frame,
                 );
                 active_transcript.new_input_entry =
                     self.event_parser == RealtimeEventParser::FramelessBidi;
-                active_transcript.input_last_raw_frame = None;
             }
             RealtimeEvent::OutputTranscriptDone(done) => {
                 let force_new = active_transcript.new_output_entry;
                 if !active_transcript.assistant_deltas_only {
-                    let last_raw_frame = active_transcript.output_last_raw_frame;
                     apply_transcript_done(
                         &mut active_transcript.entries,
                         "assistant",
                         &done.text,
                         force_new,
                         self.event_parser,
-                        last_raw_frame,
                     );
                 }
                 active_transcript.new_output_entry =
                     self.event_parser == RealtimeEventParser::FramelessBidi;
                 active_transcript.output_open = false;
-                active_transcript.output_last_raw_frame = None;
             }
             RealtimeEvent::HandoffRequested(handoff) => {
-                truncate_active_transcript(&mut active_transcript.entries);
-                append_handoff_input(&mut active_transcript.entries, &handoff.input_transcript);
+                append_handoff_input(&mut active_transcript, &handoff.input_transcript);
                 handoff.active_transcript = active_transcript.take_entries();
                 active_transcript.new_input_entry = true;
                 active_transcript.new_output_entry = true;
@@ -849,7 +783,6 @@ impl RealtimeWebsocketEvents {
                 active_transcript.assistant_deltas_only |= active_transcript.output_open;
                 active_transcript.output_open = false;
                 active_transcript.new_output_entry = true;
-                active_transcript.output_last_raw_frame = None;
             }
             RealtimeEvent::SessionUpdated { .. }
             | RealtimeEvent::SessionClosed { .. }
@@ -864,113 +797,68 @@ impl RealtimeWebsocketEvents {
             | RealtimeEvent::HistoryTranscriptDelta { .. }
             | RealtimeEvent::HistoryItemCompleted(_) => {}
         }
-        if let Some(frame_sequence) = frame_sequence {
-            // Wait for both speakers before evicting utterances from this frame. Each updated
-            // utterance is bounded independently, so pending transcript text is at most the previous
-            // 8 KiB transcript plus 8 KiB per speaker, even if no further event arrives.
-            for entry in &mut active_transcript.entries {
-                if entry.last_raw_frame == Some(frame_sequence) {
-                    truncate_transcript_entry(entry, MAX_ACTIVE_TRANSCRIPT_BYTES);
-                }
-            }
-        } else {
-            truncate_active_transcript(&mut active_transcript.entries);
+    }
+
+    pub async fn take_completed_transcript(
+        &self,
+        event: &RealtimeEvent,
+        threshold: usize,
+    ) -> Vec<RealtimeTranscriptEntry> {
+        if self.event_parser != RealtimeEventParser::FramelessBidi
+            || !matches!(
+                event,
+                RealtimeEvent::InputTranscriptDone(_) | RealtimeEvent::OutputTranscriptDone(_)
+            )
+        {
+            return Vec::new();
         }
+        let mut active = self.transcript_state.active.lock().await;
+        // Only the other speaker can still be open after turn.done. Keep their utterance
+        // and everything after it in place so history stays in conversation order.
+        let open_role = match event {
+            RealtimeEvent::InputTranscriptDone(_) if !active.new_output_entry => Some("assistant"),
+            RealtimeEvent::OutputTranscriptDone(_) if !active.new_input_entry => Some("user"),
+            _ => None,
+        };
+        let entries = &active.entries;
+        let end = open_role
+            .and_then(|role| entries.iter().rposition(|entry| entry.role == role))
+            .unwrap_or(entries.len());
+        if end == 0 || transcript_entries_bytes(entries) <= threshold {
+            return Vec::new();
+        }
+        let completed: Vec<_> = active.entries.drain(..end).collect();
+        let recorded = &mut active.flushed_user_inputs;
+        let hash = recorded.hasher().clone();
+        recorded.extend(
+            completed
+                .iter()
+                .filter(|entry| entry.role == "user")
+                .map(|entry| hash.hash_one(entry.text.trim())),
+        );
+        completed
     }
 }
 
 impl RealtimeTranscriptState {
     pub async fn take_transcript_tail(&self) -> Vec<RealtimeTranscriptEntry> {
-        let mut active = self.active.lock().await;
-        truncate_active_transcript(&mut active.entries);
-        active.take_entries()
+        self.active.lock().await.take_entries()
     }
 }
 
-fn truncate_active_transcript(entries: &mut Vec<ActiveTranscriptEntry>) {
-    let mut total_bytes = transcript_entries_bytes(entries.iter().map(|entry| &entry.transcript));
-    while total_bytes > MAX_ACTIVE_TRANSCRIPT_BYTES && entries.len() > 1 {
-        // An earlier utterance can contain the newest speech. Evict by raw frame recency,
-        // preserving the legacy FIFO policy without timing.
-        let oldest = if entries.iter().all(|entry| entry.last_raw_frame.is_some()) {
-            entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, entry)| entry.last_raw_frame)
-                .map(|(index, _)| index)
-                .unwrap_or_default()
-        } else {
-            0
-        };
-        if let Some(frame) = entries[oldest].last_raw_frame
-            && entries
-                .iter()
-                .all(|entry| entry.last_raw_frame == Some(frame))
-        {
-            // Both speakers have equally recent speech. Keep their suffixes in conversation
-            // order, letting short entries keep their text before dividing the remaining budget.
-            let mut remaining_bytes = MAX_ACTIVE_TRANSCRIPT_BYTES;
-            let mut remaining_entries = entries.len();
-            let mut by_size: Vec<_> = entries.iter_mut().collect();
-            by_size.sort_unstable_by_key(|entry| transcript_entry_bytes(&entry.transcript));
-            for entry in by_size {
-                let entry_budget = remaining_bytes / remaining_entries;
-                truncate_transcript_entry(entry, entry_budget);
-                remaining_bytes -= transcript_entry_bytes(&entry.transcript);
-                remaining_entries -= 1;
-            }
-            return;
-        }
-        total_bytes -= transcript_entry_bytes(&entries.remove(oldest).transcript);
-    }
-    if let Some(entry) = entries.first_mut() {
-        truncate_transcript_entry(entry, MAX_ACTIVE_TRANSCRIPT_BYTES);
-    }
-}
-
-fn truncate_transcript_entry(entry: &mut ActiveTranscriptEntry, max_bytes: usize) {
-    let entry_overhead = entry.transcript.role.len() + 3;
-    let max_text_bytes = max_bytes.saturating_sub(entry_overhead);
-    if entry.transcript.text.len() <= max_text_bytes {
-        return;
-    }
-    let mut start = entry
-        .transcript
-        .text
-        .len()
-        .saturating_sub(max_text_bytes.saturating_sub(TRUNCATED_TRANSCRIPT_PREFIX.len()));
-    while !entry.transcript.text.is_char_boundary(start) {
-        start += 1;
-    }
-    let previous_marker_bytes = if entry.truncated_prefix_bytes > 0 {
-        TRUNCATED_TRANSCRIPT_PREFIX.len()
-    } else {
-        0
-    };
-    entry.truncated_prefix_bytes += start - previous_marker_bytes;
-    entry.transcript.text = format!(
-        "{TRUNCATED_TRANSCRIPT_PREFIX}{}",
-        &entry.transcript.text[start..]
-    );
-}
-
-fn transcript_entries_bytes<'a>(
-    entries: impl IntoIterator<Item = &'a RealtimeTranscriptEntry>,
-) -> usize {
-    entries.into_iter().map(transcript_entry_bytes).sum()
-}
-
-fn transcript_entry_bytes(entry: &RealtimeTranscriptEntry) -> usize {
-    entry.role.len() + entry.text.len() + 3
+fn transcript_entries_bytes(entries: &[RealtimeTranscriptEntry]) -> usize {
+    entries
+        .iter()
+        .map(|entry| entry.role.len() + entry.text.len() + 3)
+        .sum()
 }
 
 fn append_transcript_delta(
-    entries: &mut Vec<ActiveTranscriptEntry>,
+    entries: &mut Vec<RealtimeTranscriptEntry>,
     role: &str,
     delta: &str,
     force_new: bool,
     event_parser: RealtimeEventParser,
-    frame_sequence: Option<u64>,
 ) {
     if delta.is_empty() {
         return;
@@ -979,37 +867,30 @@ fn append_transcript_delta(
     // V3 interleaves the two speakers' transcripts. Legacy protocols retain
     // adjacent speaker runs and their existing response lifecycle semantics.
     let entry = match event_parser {
-        RealtimeEventParser::FramelessBidi => entries
-            .iter_mut()
-            .rev()
-            .find(|entry| entry.transcript.role == role),
-        RealtimeEventParser::V1 | RealtimeEventParser::RealtimeV2 => entries
-            .last_mut()
-            .filter(|entry| entry.transcript.role == role),
+        RealtimeEventParser::FramelessBidi => {
+            entries.iter_mut().rev().find(|entry| entry.role == role)
+        }
+        RealtimeEventParser::V1 | RealtimeEventParser::RealtimeV2 => {
+            entries.last_mut().filter(|entry| entry.role == role)
+        }
     };
     if !force_new && let Some(last_entry) = entry {
-        last_entry.transcript.text.push_str(delta);
-        last_entry.last_raw_frame = frame_sequence;
+        last_entry.text.push_str(delta);
         return;
     }
 
-    entries.push(ActiveTranscriptEntry {
-        transcript: RealtimeTranscriptEntry {
-            role: role.to_string(),
-            text: delta.to_string(),
-        },
-        last_raw_frame: frame_sequence,
-        truncated_prefix_bytes: 0,
+    entries.push(RealtimeTranscriptEntry {
+        role: role.to_string(),
+        text: delta.to_string(),
     });
 }
 
 fn apply_transcript_done(
-    entries: &mut Vec<ActiveTranscriptEntry>,
+    entries: &mut Vec<RealtimeTranscriptEntry>,
     role: &str,
     text: &str,
     force_new: bool,
     event_parser: RealtimeEventParser,
-    last_raw_frame: Option<u64>,
 ) {
     if text.is_empty() {
         return;
@@ -1018,64 +899,55 @@ fn apply_transcript_done(
     // V3 interleaves the two speakers' transcripts. Legacy protocols retain
     // adjacent speaker runs and their existing response lifecycle semantics.
     let entry = match event_parser {
-        RealtimeEventParser::FramelessBidi => entries
-            .iter_mut()
-            .rev()
-            .find(|entry| entry.transcript.role == role),
-        RealtimeEventParser::V1 | RealtimeEventParser::RealtimeV2 => entries
-            .last_mut()
-            .filter(|entry| entry.transcript.role == role),
+        RealtimeEventParser::FramelessBidi => {
+            entries.iter_mut().rev().find(|entry| entry.role == role)
+        }
+        RealtimeEventParser::V1 | RealtimeEventParser::RealtimeV2 => {
+            entries.last_mut().filter(|entry| entry.role == role)
+        }
     };
     if !force_new && let Some(last_entry) = entry {
         // A delayed V3 final can arrive after deltas from the next utterance.
         // Preserve accumulated speech unless the final extends it.
-        if event_parser != RealtimeEventParser::FramelessBidi
-            || text
-                .get(last_entry.truncated_prefix_bytes..)
-                .is_some_and(|text| text.starts_with(last_entry.retained_text()))
+        if event_parser != RealtimeEventParser::FramelessBidi || text.starts_with(&last_entry.text)
         {
-            last_entry.transcript.text = text.to_string();
-            last_entry.truncated_prefix_bytes = 0;
+            last_entry.text = text.to_string();
         }
         return;
     }
 
-    entries.push(ActiveTranscriptEntry {
-        transcript: RealtimeTranscriptEntry {
-            role: role.to_string(),
-            text: text.to_string(),
-        },
-        // A final for an evicted current utterance must not become newer than retained speech.
-        last_raw_frame: if force_new { None } else { last_raw_frame },
-        truncated_prefix_bytes: 0,
+    entries.push(RealtimeTranscriptEntry {
+        role: role.to_string(),
+        text: text.to_string(),
     });
 }
 
-fn append_handoff_input(entries: &mut Vec<ActiveTranscriptEntry>, input: &str) {
+fn append_handoff_input(active: &mut ActiveTranscriptState, input: &str) {
     let input = input.trim();
-    if input.is_empty() || contains_transcript_entry(entries, "user", input) {
+    let recorded = &active.flushed_user_inputs;
+    if input.is_empty()
+        || contains_transcript_entry(&active.entries, "user", input)
+        || (!recorded.is_empty() && recorded.contains(&recorded.hasher().hash_one(input)))
+    {
         return;
     }
 
-    entries.push(ActiveTranscriptEntry {
-        transcript: RealtimeTranscriptEntry {
-            role: "user".to_string(),
-            text: input.to_string(),
-        },
-        last_raw_frame: None,
-        truncated_prefix_bytes: 0,
+    active.entries.push(RealtimeTranscriptEntry {
+        role: "user".to_string(),
+        text: input.to_string(),
     });
 }
 
-fn contains_transcript_entry(entries: &[ActiveTranscriptEntry], role: &str, text: &str) -> bool {
+fn contains_transcript_entry(entries: &[RealtimeTranscriptEntry], role: &str, text: &str) -> bool {
     entries
         .iter()
-        .any(|entry| entry.transcript.role == role && entry.transcript.text.trim() == text.trim())
+        .any(|entry| entry.role == role && entry.text.trim() == text.trim())
 }
 
 pub struct RealtimeWebsocketClient {
     provider: Provider,
     http_client_factory: HttpClientFactory,
+    auth: Option<crate::SharedAuthProvider>,
     webrtc_sideband_base_url: String,
 }
 
@@ -1091,8 +963,21 @@ impl RealtimeWebsocketClient {
         Self {
             provider,
             http_client_factory,
+            auth: None,
             webrtc_sideband_base_url: OPENAI_REALTIME_API_BASE_URL.to_string(),
         }
+    }
+
+    /// Use the transport captured with the selected authentication source.
+    pub fn with_http_client_factory(mut self, factory: HttpClientFactory) -> Self {
+        self.http_client_factory = factory;
+        self
+    }
+
+    /// Resolve request auth on every handshake, including sideband retries and reconnects.
+    pub fn with_auth(mut self, auth: crate::SharedAuthProvider) -> Self {
+        self.auth = Some(auth);
+        self
     }
 
     /// Overrides the direct WebRTC sideband URL for local development and tests.
@@ -1206,13 +1091,12 @@ impl RealtimeWebsocketClient {
                     return Err(err);
                 }
                 Err(err) if webrtc_sideband_session_ended(&err) => return Err(err),
-                Err(err) if attempt < self.provider.retry.max_attempts => {
+                Err(_) if attempt < self.provider.retry.max_attempts => {
                     let delay = backoff(self.provider.retry.base_delay, attempt + 1);
                     warn!(
                         attempt = attempt + 1,
-                        call_id,
                         delay_ms = delay.as_millis(),
-                        "realtime sideband websocket connect failed; retrying: {err}"
+                        "realtime sideband websocket connect failed; retrying"
                     );
                     sleep(delay).await;
                 }
@@ -1284,8 +1168,12 @@ impl RealtimeWebsocketClient {
             default_headers,
         );
         request.headers_mut().extend(headers);
+        if let Some(auth) = &self.auth {
+            let headers = std::mem::take(request.headers_mut());
+            *request.headers_mut() = auth.apply_auth_headers(headers).await?;
+        }
 
-        info!("connecting realtime websocket: {ws_url}");
+        info!("connecting realtime websocket");
         // Realtime websocket TLS should honor the same custom-CA env vars as the rest of Codex's
         // outbound HTTPS and websocket traffic.
         let tls_config = maybe_build_rustls_client_config_with_custom_ca()
@@ -1312,7 +1200,6 @@ impl RealtimeWebsocketClient {
             .await
             .map_err(map_realtime_websocket_connect_error)?;
         info!(
-            ws_url = %ws_url,
             status = %response.status(),
             "realtime websocket connected"
         );
@@ -1332,10 +1219,7 @@ impl RealtimeWebsocketClient {
             RealtimeSessionInitialization::ExistingCall => false,
         };
         if initialize_session {
-            debug!(
-                session_id = config.session_id.as_deref().unwrap_or("<none>"),
-                "realtime websocket sending session.update"
-            );
+            debug!("realtime websocket sending session.update");
             connection
                 .writer
                 .send_session_update(
@@ -1343,7 +1227,6 @@ impl RealtimeWebsocketClient {
                     config.initial_items,
                     config.session_mode,
                     config.output_modality,
-                    config.voice,
                     config.delegation_ack_filler,
                 )
                 .await?;
@@ -1560,7 +1443,6 @@ mod tests {
     use codex_protocol::protocol::RealtimeResponseDone;
     use codex_protocol::protocol::RealtimeTranscriptDelta;
     use codex_protocol::protocol::RealtimeTranscriptDone;
-    use codex_protocol::protocol::RealtimeVoice;
     use http::HeaderValue;
     use http::StatusCode;
     use pretty_assertions::assert_eq;
@@ -1684,7 +1566,7 @@ mod tests {
             delta: "already handed off".to_string(),
         });
         events
-            .update_active_transcript(&mut covered, /*frame*/ None, /*input_turn*/ None)
+            .update_active_transcript(&mut covered, /*input_turn*/ None)
             .await;
         let mut handoff = RealtimeEvent::HandoffRequested(RealtimeHandoffRequested {
             handoff_id: "handoff_1".to_string(),
@@ -1693,7 +1575,7 @@ mod tests {
             active_transcript: vec![],
         });
         events
-            .update_active_transcript(&mut handoff, /*frame*/ None, /*input_turn*/ None)
+            .update_active_transcript(&mut handoff, /*input_turn*/ None)
             .await;
         assert_eq!(
             handoff,
@@ -1712,7 +1594,7 @@ mod tests {
             delta: "tail".to_string(),
         });
         events
-            .update_active_transcript(&mut tail, /*frame*/ None, /*input_turn*/ None)
+            .update_active_transcript(&mut tail, /*input_turn*/ None)
             .await;
         assert_eq!(
             events.take_transcript_tail().await,
@@ -1739,7 +1621,7 @@ mod tests {
             delta: "hello wor".to_string(),
         });
         first_events
-            .update_active_transcript(&mut partial, /*frame*/ None, /*input_turn*/ None)
+            .update_active_transcript(&mut partial, /*input_turn*/ None)
             .await;
 
         let (_second_tx, second_rx) = async_channel::unbounded();
@@ -1754,7 +1636,7 @@ mod tests {
             text: "hello world".to_string(),
         });
         second_events
-            .update_active_transcript(&mut done, /*frame*/ None, /*input_turn*/ None)
+            .update_active_transcript(&mut done, /*input_turn*/ None)
             .await;
 
         assert_eq!(
@@ -1765,37 +1647,6 @@ mod tests {
             }]
         );
         assert_eq!(second_events.take_transcript_tail().await, vec![]);
-    }
-
-    #[tokio::test]
-    async fn active_transcript_retains_a_bounded_suffix() {
-        let (_tx_message, rx_message) = async_channel::unbounded();
-        let events = RealtimeWebsocketEvents {
-            rx_message,
-            pending_events: Arc::new(Mutex::new(VecDeque::new())),
-            transcript_state: RealtimeTranscriptState::default(),
-            event_parser: RealtimeEventParser::FramelessBidi,
-            is_closed: Arc::new(AtomicBool::new(false)),
-        };
-        let mut oversized = RealtimeEvent::InputTranscriptDelta(RealtimeTranscriptDelta {
-            delta: format!("old{}new", "x".repeat(MAX_ACTIVE_TRANSCRIPT_BYTES)),
-        });
-        for frame in [
-            None,
-            Some(TranscriptFrame {
-                start_ms: 0,
-                end_ms: 200,
-            }),
-        ] {
-            events
-                .update_active_transcript(&mut oversized, frame, /*input_turn*/ None)
-                .await;
-
-            let tail = events.take_transcript_tail().await;
-            assert!(transcript_entries_bytes(&tail) <= MAX_ACTIVE_TRANSCRIPT_BYTES);
-            assert!(tail[0].text.starts_with(TRUNCATED_TRANSCRIPT_PREFIX));
-            assert!(tail[0].text.ends_with("new"));
-        }
     }
 
     #[tokio::test]
@@ -2639,12 +2490,27 @@ mod tests {
         assert_eq!(url.as_str(), "wss://api.openai.com/v1/live/rtc_test");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn e2e_connect_and_exchange_events_against_mock_ws_server() {
+        use tracing_subscriber::fmt::MakeWriter;
+        use tracing_subscriber::util::SubscriberInitExt;
+        static LOG: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+        // Keep two registered dispatches so parallel tests cannot cache this callsite as disabled.
+        let quiet = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::level_filters::LevelFilter::OFF)
+                .finish(),
+        );
+        let _guard = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(|| LOG.make_writer())
+            .finish()
+            .set_default();
+
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local addr");
 
-        let server = tokio::spawn(async move {
+        let server = async move {
             let (stream, _) = listener.accept().await.expect("accept");
             let mut ws = accept_async(stream).await.expect("accept ws");
 
@@ -2675,7 +2541,7 @@ mod tests {
             );
             assert_eq!(
                 first_json["session"]["audio"]["output"]["voice"],
-                Value::String("breeze".to_string())
+                Value::String("cove".to_string())
             );
 
             ws.send(Message::Text(
@@ -2807,13 +2673,24 @@ mod tests {
             ))
             .await
             .expect("send item added");
-        });
+            ws.send(Message::Close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: "private-close".into(),
+            })))
+            .await
+            .expect("send close");
+        };
+        // Capture the real client and its pump, excluding the synthetic server.
+        let server = tokio::spawn(server.with_subscriber(quiet.clone()));
 
         let provider = Provider {
             name: "test".to_string(),
             base_url: format!("http://{addr}"),
             query_params: Some(HashMap::new()),
-            headers: HeaderMap::new(),
+            headers: HeaderMap::from_iter([(
+                http::header::AUTHORIZATION,
+                HeaderValue::from_static("Bearer private-fixture"),
+            )]),
             retry: crate::provider::RetryConfig {
                 max_attempts: 1,
                 base_delay: Duration::from_millis(1),
@@ -2835,7 +2712,6 @@ mod tests {
                     event_parser: RealtimeEventParser::V1,
                     session_mode: RealtimeSessionMode::Conversational,
                     output_modality: RealtimeOutputModality::Audio,
-                    voice: RealtimeVoice::Breeze,
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),
@@ -2964,8 +2840,25 @@ mod tests {
             })
         );
 
+        assert!(connection.next_event().await.expect("read close").is_none());
         connection.close().await.expect("close");
         server.await.expect("server task");
+        for payload in ["private-fixture", r#"{"type":"private-fixture"}"#] {
+            assert!(parse_realtime_event(payload, RealtimeEventParser::V1).is_none());
+        }
+        let logs = String::from_utf8(std::mem::take(&mut *LOG.lock().unwrap())).unwrap();
+        assert!(logs.contains("realtime websocket parsed event"));
+        assert!(logs.contains("realtime websocket received close frame"));
+        for secret in [
+            "private-fixture",
+            "backend prompt",
+            "AQID",
+            "hello agent",
+            "private-close",
+            "707269766174652d636c6f7365",
+        ] {
+            assert!(!logs.contains(secret), "leaked {secret}");
+        }
     }
 
     #[tokio::test]
@@ -3028,7 +2921,7 @@ mod tests {
             );
             assert_eq!(
                 first_json["session"]["audio"]["output"]["voice"],
-                Value::String("cedar".to_string())
+                Value::String("marin".to_string())
             );
             assert_eq!(
                 first_json["session"]["tools"][0]["type"],
@@ -3161,7 +3054,6 @@ mod tests {
                     event_parser: RealtimeEventParser::RealtimeV2,
                     session_mode: RealtimeSessionMode::Conversational,
                     output_modality: RealtimeOutputModality::Audio,
-                    voice: RealtimeVoice::Cedar,
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),
@@ -3288,7 +3180,6 @@ mod tests {
                     event_parser: RealtimeEventParser::RealtimeV2,
                     session_mode: RealtimeSessionMode::Transcription,
                     output_modality: RealtimeOutputModality::Audio,
-                    voice: RealtimeVoice::Marin,
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),
@@ -3394,7 +3285,6 @@ mod tests {
                     event_parser: RealtimeEventParser::V1,
                     session_mode: RealtimeSessionMode::Transcription,
                     output_modality: RealtimeOutputModality::Audio,
-                    voice: RealtimeVoice::Cove,
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),
@@ -3486,7 +3376,6 @@ mod tests {
                     event_parser: RealtimeEventParser::V1,
                     session_mode: RealtimeSessionMode::Conversational,
                     output_modality: RealtimeOutputModality::Audio,
-                    voice: RealtimeVoice::Cove,
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),
@@ -3527,3 +3416,7 @@ mod tests {
         server.await.expect("server task");
     }
 }
+
+#[cfg(test)]
+#[path = "methods_auth_tests.rs"]
+mod auth_tests;

@@ -41,6 +41,8 @@ async fn owned_startup_hides_tip_in_transcript() -> Result<()> {
     ];
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.set_owned_screen(/*owned*/ true)?;
+    app.chat_widget
+        .set_status_line(Some("GPT-5.6-Sol default · /tmp/project".into()));
     let mut snapshots = Vec::new();
     for width in [80, 32] {
         let size = Size::new(width, /*height*/ 20);
@@ -95,6 +97,7 @@ async fn owned_startup_preserves_loading_until_resume_replay_is_applied() -> Res
     for items in [
         Vec::new(),
         vec![ThreadItemPayload::AgentMessage {
+            moderation: None,
             id: "answer".into(),
             text: "Retained **answer** after resume.".into(),
             phase: None,
@@ -111,10 +114,7 @@ async fn owned_startup_preserves_loading_until_resume_replay_is_applied() -> Res
         tui.set_owned_screen(/*owned*/ true)?;
         let thread_id = ThreadId::new();
         let mut startup = quiet_startup_test_pump();
-        startup.apply_settings(
-            &crate::local_settings::LocalSettings::from(&app.config),
-            app.config.cwd.as_path(),
-        );
+        startup.apply_settings(&app.local_settings, app.config.cwd.as_path());
         startup.update_session_selection(
             &mut tui,
             &SessionSelection::Resume(crate::resume_picker::SessionTarget {

@@ -1,6 +1,7 @@
 //! Schemas for shared board tools. The host supplies their selection and namespace.
 
 use super::selection::MessageBoardTool;
+use crate::ChannelDescription;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ResponsesApiTool;
@@ -25,7 +26,7 @@ pub(super) fn tool(
             &["channel_name", "description"],
             &["channel_name", "description"],
         ),
-        MessageBoardTool::GetChannels => (
+        MessageBoardTool::GetChannels | MessageBoardTool::GetChannelNames => (
             "List channels, most recently active first, or search by a case-insensitive part of the name. Creating a channel or posting in it counts as activity.",
             &["query", "recent_first", "limit", "cursor"],
             &[],
@@ -66,7 +67,7 @@ pub(super) fn tool(
             &["message_id"],
         ),
         MessageBoardTool::Subscribe => (
-            "Subscribe yourself or another agent to a channel for new top-level posts, or to a thread for replies. Provide exactly one of channel_name or thread_id. Notifications only reach agents with a running turn; missed notifications are not saved.",
+            "Subscribe yourself or another agent to a channel for new top-level posts, or to a thread for replies. Provide exactly one of channel_name or thread_id. Notification delivery, queueing, and wake behavior follow the host's agent-message policy.",
             &["channel_name", "thread_id", "target_agent"],
             &[],
         ),
@@ -76,7 +77,7 @@ pub(super) fn tool(
             &[],
         ),
         MessageBoardTool::Post => (
-            "Start a thread in an existing or new channel, or reply using the first post's message ID as thread_id. Exactly one destination is required. Posting subscribes you to the thread unless you previously unsubscribed. agents_to_notify sends a one-time notification without subscribing recipients or starting idle agents. Returns metadata, not the post text.",
+            "Start a thread in an existing or new channel, or reply using the first post's message ID as thread_id. Exactly one destination is required. Posting subscribes you to the thread unless you previously unsubscribed. agents_to_notify requests a one-time notification without subscribing recipients; delivery, queueing, and wake behavior follow the host's agent-message policy. Returns metadata, not the post text.",
             &[
                 "text",
                 "channel_name",
@@ -96,10 +97,10 @@ pub(super) fn tool(
     for field in fields {
         let schema = match *field {
             "description" if tool == MessageBoardTool::UpsertChannel => {
-                json!({"type":"string","description":"Channel purpose, at most 512 UTF-8 bytes."})
+                json!({"type":"string","description":format!("Channel purpose, at most {} UTF-8 bytes.", ChannelDescription::MAX_BYTES)})
             }
             "description" => {
-                json!({"type":"string","description":"Optional channel purpose, at most 512 UTF-8 bytes."})
+                json!({"type":"string","description":format!("Optional channel purpose, at most {} UTF-8 bytes.", ChannelDescription::MAX_BYTES)})
             }
             "new_channel_name" if tool == MessageBoardTool::Append => {
                 json!({"type":"string","description":"Create this channel without subscribing anyone."})

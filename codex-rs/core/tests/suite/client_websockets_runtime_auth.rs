@@ -2,12 +2,16 @@
 
 use super::*;
 use base64::Engine;
+use codex_extension_api::ExtensionFuture;
+use codex_extension_api::ModelRequestInput;
+use codex_extension_api::ModelResponseInterceptor;
 use codex_features::RuntimeAuthMode;
 use codex_login::ExternalAuth;
 use codex_login::ExternalAuthFuture;
 use codex_login::ExternalAuthRefreshContext;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::GatewayOAuthDelivery;
+use codex_model_provider_info::GatewayOAuthSettings;
 use codex_runtime_agent_instance::AgentHostAuthorization;
 use codex_runtime_agent_instance::RuntimeAuthManager;
 use codex_runtime_agent_instance::RuntimeRegistrationMetadata;
@@ -15,8 +19,11 @@ use codex_runtime_agent_instance::RuntimeRole;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::sync::RwLock;
 use test_case::test_case;
+use tokio::sync::Barrier;
 use uuid::Uuid;
 use wiremock::Mock;
 use wiremock::MockServer;
@@ -26,6 +33,26 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 
 struct Credentials(RwLock<CodexAuth>);
+
+#[derive(Debug, Default)]
+struct BudgetChecks(Mutex<VecDeque<Option<Arc<Barrier>>>>);
+
+impl ModelRequestContributor for BudgetChecks {
+    fn budget_exhausted<'a>(&'a self, _thread_id: &'a str) -> ExtensionFuture<'a, bool> {
+        let gate = self.0.lock().unwrap().pop_front().flatten();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await; // Signal that Core reached this check.
+                gate.wait().await; // Wait for the account switch.
+            }
+            false
+        })
+    }
+
+    fn request(&self, _: ModelRequestInput<'_>) -> Option<Box<dyn ModelResponseInterceptor>> {
+        None
+    }
+}
 
 impl ExternalAuth for Credentials {
     fn resolve(&self) -> ExternalAuthFuture<'_, CodexAuth> {
@@ -55,15 +82,38 @@ async fn runtime_harness(
     registration: &MockServer,
     mut provider: ModelProviderInfo,
     mode: RuntimeAuthMode,
+    request_contributors: Vec<Arc<dyn ModelRequestContributor>>,
 ) -> (WebsocketTestHarness, Arc<Credentials>) {
     provider.requires_openai_auth = true;
     let initial = CodexAuth::from_api_key("key-a");
-    let mut harness = websocket_harness_with_provider_options_and_auth(
+    let registration_url = format!("{}/register", registration.uri()).parse().unwrap();
+    let harness = websocket_harness_with_provider_factory(
         provider,
         /*runtime_metrics_enabled*/ false,
         /*concurrent_reasoning_summaries_enabled*/ false,
         &[],
         Some(initial.clone()),
+        request_contributors,
+        move |provider, credentials| {
+            let credentials = credentials.expect("runtime fixture requires credentials");
+            let runtime = Arc::new(RuntimeAuthManager::new(
+                Arc::clone(&credentials),
+                AgentHostAuthorization::InstallationId {
+                    installation_id: Uuid::nil(),
+                },
+                RuntimeRegistrationMetadata {
+                    harness: Some("codex".into()),
+                    harness_version: None,
+                    role: RuntimeRole::OrchestratorAndExecutor,
+                },
+                registration_url,
+            ));
+            codex_model_provider::test_support::runtime_model_provider(
+                provider,
+                credentials,
+                (runtime, mode),
+            )
+        },
     )
     .await;
     let credentials = Arc::new(Credentials(RwLock::new(initial)));
@@ -72,32 +122,21 @@ async fn runtime_harness(
         .set_external_auth(credentials.clone())
         .await
         .unwrap();
-    let runtime = Arc::new(RuntimeAuthManager::new(
-        harness.auth_manager.clone(),
-        AgentHostAuthorization::InstallationId {
-            installation_id: Uuid::nil(),
-        },
-        RuntimeRegistrationMetadata {
-            harness: Some("codex".into()),
-            harness_version: None,
-            role: RuntimeRole::OrchestratorAndExecutor,
-        },
-        format!("{}/register", registration.uri()).parse().unwrap(),
-    ));
-    harness.client = harness.client.with_runtime_auth(runtime, mode).unwrap();
     (harness, credentials)
 }
 
 fn gateway_config(server: &MockServer, delivery: GatewayOAuthDelivery) -> GatewayOAuthConfig {
-    GatewayOAuthConfig {
+    GatewayOAuthConfig::OAuth(GatewayOAuthSettings {
         authorization_url: format!("{}/authorize", server.uri()),
+        device_authorization_url: None,
         token_url: format!("{}/token", server.uri()),
         client_id: "client".into(),
         resource: None,
         scopes: vec![],
         redirect_port: None,
+        credentials_store: Default::default(),
         delivery,
-    }
+    })
 }
 
 fn assertion_payload(
@@ -206,7 +245,7 @@ async fn http_requests_keep_matching_runtime_and_credentials_across_retries_and_
             },
         ));
     }
-    let (harness, credentials) = runtime_harness(&server, provider, mode).await;
+    let (harness, credentials) = runtime_harness(&server, provider, mode, Vec::new()).await;
     let mut session = harness.client.new_session();
     complete(&mut session, &harness).await.unwrap();
     *credentials.0.write().unwrap() = CodexAuth::from_api_key("key-other-user");
@@ -273,12 +312,72 @@ async fn http_requests_keep_matching_runtime_and_credentials_across_retries_and_
     );
 }
 
+#[test_case(RuntimeAuthMode::DualHeader; "dual_header")]
+#[test_case(RuntimeAuthMode::AssertionOnly; "assertion_only")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_reprepares_request_when_account_switches_during_budget_check(mode: RuntimeAuthMode) {
+    skip_if_no_network!();
+    let server = MockServer::start().await;
+    Mock::given(path("/register"))
+        .respond_with(registered)
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(responses::sse(vec![
+                    ev_response_created("resp-1"),
+                    ev_completed("resp-1"),
+                ])),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut provider =
+        ModelProviderInfo::create_openai_provider(Some(format!("{}/v1", server.uri())));
+    provider.supports_websockets = false;
+    let budget = Arc::new(BudgetChecks::default());
+    let (harness, credentials) =
+        runtime_harness(&server, provider, mode, vec![budget.clone()]).await;
+    let mut session = harness.client.new_session();
+    let gate = Arc::new(Barrier::new(2));
+    budget.0.lock().unwrap().push_back(Some(gate.clone()));
+    let generation = complete(&mut session, &harness);
+    tokio::pin!(generation);
+    tokio::select! {
+        result = &mut generation => panic!("generation finished before the budget check: {result:?}"),
+        _ = gate.wait() => {}
+    }
+    *credentials.0.write().unwrap() = CodexAuth::from_api_key("key-other-user");
+    harness.auth_manager.reload().await;
+    let (result, _) = tokio::join!(generation, gate.wait());
+    result.unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    let responses: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/responses")
+        .collect();
+    assert_eq!(responses.len(), 1);
+    assertion_payload(
+        responses[0].headers["authorization"].to_str().unwrap(),
+        responses[0]
+            .headers
+            .get("x-openai-agent-assertion")
+            .map(|value| value.to_str().unwrap().to_string()),
+        mode,
+        "key-other-user",
+    );
+}
+
 #[test_case(RuntimeAuthMode::DualHeader, false; "dual_header")]
 #[test_case(RuntimeAuthMode::AssertionOnly, false; "assertion_only")]
 #[test_case(RuntimeAuthMode::DualHeader, true; "dual_header_with_gateway")]
 #[test_case(RuntimeAuthMode::AssertionOnly, true; "assertion_only_with_gateway")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn websocket_reconnects_for_replacement_and_account_switch_within_a_turn(
+async fn websocket_reuses_connection_until_credentials_or_account_change(
     mode: RuntimeAuthMode,
     gateway: bool,
 ) {
@@ -296,8 +395,7 @@ async fn websocket_reconnects_for_replacement_and_account_switch_within_a_turn(
     ];
     let server = start_websocket_server(vec![
         // Leave one unread response on each old connection so the server does not close it.
-        // Reconnection must follow runtime replacement, not a peer-initiated close.
-        vec![response.clone(), response.clone(), response.clone()],
+        vec![response.clone(); 4],
         vec![response.clone(), response.clone()],
         vec![response],
     ])
@@ -323,11 +421,18 @@ async fn websocket_reconnects_for_replacement_and_account_switch_within_a_turn(
         ("x-openai-fedramp".into(), "true".into()),
         ("x-test-provider-header".into(), "preserved".into()),
     ]));
-    let (harness, credentials) = runtime_harness(&registration, provider, mode).await;
+    let budget = Arc::new(BudgetChecks::default());
+    let (harness, credentials) =
+        runtime_harness(&registration, provider, mode, vec![budget.clone()]).await;
     let mut session = harness.client.new_session();
     let mut input = vec![message_item("first")];
     stream_until_complete(&mut session, &harness, &prompt_with_input(input.clone())).await;
     input.push(message_item("second"));
+    stream_until_complete(&mut session, &harness, &prompt_with_input(input.clone())).await;
+    assert_eq!(server.handshakes().len(), 1);
+    drop(session);
+    let mut session = harness.client.new_session();
+    input.push(message_item("third"));
     stream_until_complete(&mut session, &harness, &prompt_with_input(input.clone())).await;
     assert_eq!(server.handshakes().len(), 1);
 
@@ -341,13 +446,31 @@ async fn websocket_reconnects_for_replacement_and_account_switch_within_a_turn(
         )
         .await
         .unwrap();
-    input.push(message_item("third"));
+    assert_eq!(
+        server.handshakes().len(),
+        1,
+        "preconnect must not admit work"
+    );
+    input.push(message_item("fourth"));
     stream_until_complete(&mut session, &harness, &prompt_with_input(input.clone())).await;
     assert_eq!(server.handshakes().len(), 2);
 
+    input.push(message_item("fifth"));
+    let prompt = prompt_with_input(input);
+    let gate = Arc::new(Barrier::new(2));
+    // Allow the pre-connect check, then pause after selecting the old account's socket.
+    budget.0.lock().unwrap().extend([None, Some(gate.clone())]);
+    let generation = stream_until_complete(&mut session, &harness, &prompt);
+    tokio::pin!(generation);
+    tokio::select! {
+        () = &mut generation => panic!("generation finished before the post-connect budget check"),
+        _ = gate.wait() => {}
+    }
+    let previous_owner = harness.auth_manager.auth_owner();
     *credentials.0.write().unwrap() = CodexAuth::from_api_key("key-other-user");
-    input.push(message_item("fourth"));
-    stream_until_complete(&mut session, &harness, &prompt_with_input(input)).await;
+    harness.auth_manager.reload().await;
+    assert!(!previous_owner.is_current());
+    tokio::join!(generation, gate.wait());
     let handshakes = server.handshakes();
     assert_eq!(handshakes.len(), 3);
     let runtime_ids: Vec<_> = handshakes
@@ -380,28 +503,78 @@ async fn websocket_reconnects_for_replacement_and_account_switch_within_a_turn(
             .iter()
             .map(Vec::len)
             .collect::<Vec<_>>(),
-        vec![2, 1, 1]
+        vec![3, 1, 1]
     );
-    let connections = server.connections();
-    assert_eq!(
-        connections[0][1].body_json()["previous_response_id"],
-        "resp-1"
-    );
-    assert_eq!(
-        connections[0][1].body_json()["client_metadata"]["x-codex-turn-state"],
-        "runtime-state"
-    );
-    for (index, requests) in connections.iter().enumerate().skip(1) {
-        let body = requests[0].body_json();
-        assert_eq!(body["previous_response_id"], Value::Null);
-        assert_eq!(body["client_metadata"]["x-codex-turn-state"], Value::Null);
-        assert_eq!(body["input"].as_array().unwrap().len(), index + 2);
+    for (index, request) in server.connections().iter().flatten().enumerate() {
+        let body = request.body_json();
+        let reused = index == 1 || index == 2;
+        assert_eq!(
+            body["previous_response_id"],
+            if reused { json!("resp-1") } else { Value::Null }
+        );
+        // Turn routing is scoped to the current turn and credential owner.
+        let expected_turn_state = if index == 1 {
+            json!("runtime-state")
+        } else {
+            Value::Null
+        };
+        assert_eq!(
+            body["client_metadata"]["x-codex-turn-state"],
+            expected_turn_state
+        );
+        assert_eq!(
+            body["input"].as_array().unwrap().len(),
+            if reused { 1 } else { index + 1 }
+        );
     }
     for request in registration.received_requests().await.unwrap() {
         let body: Value = request.body_json().unwrap();
         assert_eq!(body["actor_auth"]["organization_id"], "org-a");
         assert_eq!(body["actor_auth"]["project_id"], "project-a");
     }
+    server.shutdown().await;
+}
+
+#[test_case(RuntimeAuthMode::DualHeader; "dual_header")]
+#[test_case(RuntimeAuthMode::AssertionOnly; "assertion_only")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_sends_after_external_auth_changes_during_request_setup(mode: RuntimeAuthMode) {
+    skip_if_no_network!();
+    let registration = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(registered)
+        .expect(2)
+        .mount(&registration)
+        .await;
+    let response = vec![ev_response_created("resp-1"), ev_completed("resp-1")];
+    let server = start_websocket_server(vec![vec![response.clone()], vec![response]]).await;
+    let provider = websocket_provider(&server);
+    let budget = Arc::new(BudgetChecks::default());
+    let (harness, credentials) = runtime_harness(&registration, provider, mode, vec![budget]).await;
+    let mut session = harness.client.new_session();
+    complete(&mut session, &harness).await.unwrap();
+
+    *credentials.0.write().unwrap() = CodexAuth::from_api_key("key-other-user");
+    complete(&mut session, &harness).await.unwrap();
+
+    let handshakes = server.handshakes();
+    assert_eq!(handshakes.len(), 2);
+    for (handshake, credential) in handshakes.iter().zip(["key-a", "key-other-user"]) {
+        assertion_payload(
+            &handshake.header("authorization").unwrap(),
+            handshake.header("x-openai-agent-assertion"),
+            mode,
+            credential,
+        );
+    }
+    assert_eq!(
+        server
+            .connections()
+            .iter()
+            .map(Vec::len)
+            .collect::<Vec<_>>(),
+        vec![1, 1]
+    );
     server.shutdown().await;
 }
 
@@ -420,7 +593,7 @@ async fn mismatched_organization_never_sends_model_request(mode: RuntimeAuthMode
     provider.supports_websockets = false;
     provider.http_headers =
         Some([(String::from("OpenAI-Organization"), "another-org".into())].into());
-    let (harness, _) = runtime_harness(&server, provider, mode).await;
+    let (harness, _) = runtime_harness(&server, provider, mode, Vec::new()).await;
     let error = complete(&mut harness.client.new_session(), &harness)
         .await
         .unwrap_err();
@@ -460,7 +633,7 @@ async fn gateway_refresh_failure_blocks_runtime_inference(mode: RuntimeAuthMode)
             scheme: "Bearer".into(),
         },
     ));
-    let (harness, _) = runtime_harness(&server, provider.clone(), mode).await;
+    let (harness, _) = runtime_harness(&server, provider.clone(), mode, Vec::new()).await;
     let _gateway = codex_model_provider::test_support::seed_gateway_auth(
         &provider,
         &harness.auth_manager,
@@ -489,4 +662,206 @@ async fn gateway_refresh_failure_blocks_runtime_inference(mode: RuntimeAuthMode)
             .iter()
             .all(|request| matches!(request.url.path(), "/register" | "/token"))
     );
+}
+
+#[test_case(RuntimeAuthMode::DualHeader; "dual_header")]
+#[test_case(RuntimeAuthMode::AssertionOnly; "assertion_only")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_runtime_auth_strips_credentials_on_cross_origin_redirects(mode: RuntimeAuthMode) {
+    skip_if_no_network!();
+    let server = MockServer::start().await;
+    let destination = MockServer::start().await;
+    Mock::given(path("/register"))
+        .respond_with(registered)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", destination.uri()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(responses::sse(vec![
+                    ev_response_created("resp-redirected"),
+                    ev_completed("resp-redirected"),
+                ])),
+        )
+        .expect(1)
+        .mount(&destination)
+        .await;
+    let mut provider =
+        ModelProviderInfo::create_openai_provider(Some(format!("{}/v1", server.uri())));
+    provider.supports_websockets = false;
+    let (harness, _) = runtime_harness(&server, provider, mode, Vec::new()).await;
+    complete(&mut harness.client.new_session(), &harness)
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let request = requests
+        .iter()
+        .find(|r| r.url.path() == "/v1/responses")
+        .unwrap();
+    assertion_payload(
+        request.headers["authorization"].to_str().unwrap(),
+        request
+            .headers
+            .get("x-openai-agent-assertion")
+            .map(|v| v.to_str().unwrap().to_string()),
+        mode,
+        "key-a",
+    );
+    let redirected = destination.received_requests().await.unwrap();
+    assert_eq!(redirected.len(), 1);
+    assert_eq!(redirected[0].body, request.body);
+    assert!(!redirected[0].headers.contains_key("authorization"));
+    assert!(
+        !redirected[0]
+            .headers
+            .contains_key("x-openai-agent-assertion")
+    );
+}
+
+#[test_case(RuntimeAuthMode::DualHeader; "dual_header")]
+#[test_case(RuntimeAuthMode::AssertionOnly; "assertion_only")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paused_runtime_is_rejected_after_server_closes_connection(mode: RuntimeAuthMode) {
+    use futures::SinkExt;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use tokio_tungstenite::accept_hdr_async_with_config;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::extensions::ExtensionsConfig;
+    use tokio_tungstenite::tungstenite::extensions::compression::deflate::DeflateConfig;
+    use tokio_tungstenite::tungstenite::handshake::server::Request as HandshakeRequest;
+    use tokio_tungstenite::tungstenite::handshake::server::Response as HandshakeResponse;
+    use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+    skip_if_no_network!();
+    let registration = MockServer::start().await;
+    Mock::given(path("/register"))
+        .respond_with(registered)
+        .expect(1)
+        .mount(&registration)
+        .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = ModelProviderInfo::create_openai_provider(Some(format!(
+        "ws://{}/v1",
+        listener.local_addr().unwrap()
+    )));
+    provider.request_max_retries = Some(0);
+    let (harness, _) = runtime_harness(&registration, provider, mode, Vec::new()).await;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let proofs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let server_requests = Arc::clone(&requests);
+    let server_proofs = Arc::clone(&proofs);
+    let closed = Arc::new(tokio::sync::Notify::new());
+    let server_closed = Arc::clone(&closed);
+    let server = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
+        for paused in [false, true, true, false] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let proofs = Arc::clone(&server_proofs);
+            let requests = Arc::clone(&server_requests);
+            let closed = Arc::clone(&server_closed);
+            connections.spawn(async move {
+                let handshake = move |request: &HandshakeRequest, response: HandshakeResponse| {
+                    proofs.lock().unwrap().push(assertion_payload(
+                        request.headers()["authorization"].to_str().unwrap(),
+                        request
+                            .headers()
+                            .get("x-openai-agent-assertion")
+                            .map(|value| value.to_str().unwrap().to_string()),
+                        mode,
+                        "key-a",
+                    ));
+                    if paused {
+                        let body = json!({"error": {
+                            "message": "The runtime agent instance is paused.",
+                            "code": "runtime_instance_paused", "type": "runtime_agent_error"
+                        }})
+                        .to_string();
+                        return Err(HandshakeResponse::builder()
+                            .status(403)
+                            .header("content-type", "application/json")
+                            .header("content-length", body.len())
+                            .body(Some(body))
+                            .unwrap());
+                    }
+                    Ok(response)
+                };
+                let mut extensions = ExtensionsConfig::default();
+                extensions.permessage_deflate = Some(DeflateConfig::default());
+                let mut config = WebSocketConfig::default();
+                config.extensions = extensions;
+                let Ok(mut socket) =
+                    accept_hdr_async_with_config(stream, handshake, Some(config)).await
+                else {
+                    return;
+                };
+                while let Some(Ok(message)) = socket.next().await {
+                    if message.is_text() {
+                        requests.fetch_add(/*val*/ 1, Ordering::SeqCst);
+                        for event in [ev_response_created("resp-1"), ev_completed("resp-1")] {
+                            socket
+                                .send(Message::Text(event.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
+                        // The server's authorization loop closes an admitted socket on pause.
+                        socket.close(None).await.unwrap();
+                        while let Some(Ok(message)) = socket.next().await {
+                            if message.is_close() {
+                                break;
+                            }
+                        }
+                        closed.notify_one();
+                        break;
+                    }
+                }
+            });
+        }
+        while connections.join_next().await.is_some() {}
+    });
+
+    let assert_paused = |error: &codex_protocol::error::CodexErr| {
+        let codex_protocol::error::CodexErrorDetails::UnexpectedStatus(response) = error.details()
+        else {
+            panic!("expected a paused-runtime HTTP response: {error:?}");
+        };
+        assert_eq!(response.status.as_u16(), 403);
+        let body: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(body["error"]["code"], "runtime_instance_paused");
+    };
+    let mut session = harness.client.new_session();
+    complete(&mut session, &harness).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), closed.notified())
+        .await
+        .expect("client acknowledged the server close");
+    let error = complete(&mut session, &harness).await.unwrap_err();
+    assert_paused(&error);
+    drop(session);
+    let mut next_turn = harness.client.new_session();
+    let error = complete(&mut next_turn, &harness).await.unwrap_err();
+    assert_paused(&error);
+    // An authorized unpause permits the original registration to run again.
+    complete(&mut next_turn, &harness).await.unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    let proofs = proofs.lock().unwrap();
+    assert_eq!(proofs.len(), 4);
+    for proof in proofs.iter().skip(1) {
+        assert_eq!(
+            proof["runtime_agent_instance"],
+            proofs[0]["runtime_agent_instance"]
+        );
+    }
+    let distinct_proofs = proofs
+        .iter()
+        .map(|proof| proof["id"].as_str().expect("assertion proof ID"))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(distinct_proofs.len(), proofs.len());
+    server.abort();
 }

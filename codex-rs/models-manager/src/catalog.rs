@@ -7,33 +7,20 @@ use codex_protocol::openai_models::ModelInfo;
 
 use crate::cache::ModelsCacheEntry;
 
-/// Where an effective catalog entry was obtained.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelOrigin {
-    Bundled,
-    Provider,
-    ExplicitConfig,
+pub use codex_protocol::openai_models::CatalogModel;
+pub use codex_protocol::openai_models::ModelOrigin;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatalogSelection {
+    CurrentSnapshot,
+    Fallback,
+    DiscoveryDisabled,
 }
 
-/// Model metadata and its source captured from the same catalog snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CatalogModel {
-    pub model: ModelInfo,
-    pub origin: ModelOrigin,
-}
-
-/// Catalog authority is independent of whether its model metadata is borrowed or owned.
-pub(crate) enum SelectedCatalog<'a> {
-    CurrentSnapshot(Cow<'a, [ModelInfo]>),
-    Fallback(Cow<'a, [ModelInfo]>),
-}
-
-impl<'a> SelectedCatalog<'a> {
-    pub fn into_models(self) -> Cow<'a, [ModelInfo]> {
-        match self {
-            Self::CurrentSnapshot(models) | Self::Fallback(models) => models,
-        }
-    }
+/// Keep the models and the decision that selected them in the same snapshot.
+pub(crate) struct SelectedCatalog<'a> {
+    pub selection: CatalogSelection,
+    pub models: Cow<'a, [ModelInfo]>,
 }
 
 /// The effective catalog and the IDs in the unmerged provider response share one lock.
@@ -41,6 +28,9 @@ impl<'a> SelectedCatalog<'a> {
 pub(crate) struct CatalogState {
     pub entry: ModelsCacheEntry,
     pub provider_model_ids: HashSet<String>,
+    // Distinguishes a successfully loaded empty catalog from the initial bundled seed.
+    pub initialized: bool,
+    pub generation: u64,
 }
 
 impl CatalogState {
@@ -48,6 +38,8 @@ impl CatalogState {
         Self {
             entry,
             provider_model_ids: HashSet::new(),
+            initialized: false,
+            generation: 0,
         }
     }
 
@@ -61,22 +53,28 @@ impl CatalogState {
         Self {
             entry,
             provider_model_ids,
+            initialized: true,
+            generation: 0,
+        }
+    }
+
+    pub fn model_origin(&self, selected: &SelectedCatalog<'_>, slug: &str) -> ModelOrigin {
+        if selected.selection == CatalogSelection::CurrentSnapshot
+            && self.provider_model_ids.contains(slug)
+        {
+            ModelOrigin::Provider
+        } else {
+            ModelOrigin::Bundled
         }
     }
 
     pub fn model_catalog(&self, selected: SelectedCatalog<'_>) -> Vec<CatalogModel> {
-        let uses_snapshot_ids = matches!(selected, SelectedCatalog::CurrentSnapshot(_));
         selected
-            .into_models()
-            .into_owned()
-            .into_iter()
-            .map(|model| {
-                let origin = if uses_snapshot_ids && self.provider_model_ids.contains(&model.slug) {
-                    ModelOrigin::Provider
-                } else {
-                    ModelOrigin::Bundled
-                };
-                CatalogModel { model, origin }
+            .models
+            .iter()
+            .map(|model| CatalogModel {
+                origin: self.model_origin(&selected, &model.slug),
+                model: model.clone().into(),
             })
             .collect()
     }

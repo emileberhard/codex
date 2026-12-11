@@ -40,6 +40,7 @@ pub(super) async fn materialize(
     super::thread_history_materialization::pipeline::read_and_apply_with(
         store,
         thread_id,
+        owned_path.clone(),
         offset,
         0,
         move |is_cancelled, emit| {
@@ -130,6 +131,10 @@ fn read_batches(
                 ordinal,
                 start_byte_offset: offset,
                 end_byte_offset: end,
+                verifiable: !matches!(
+                    line.item.event_msg(),
+                    Some(codex_protocol::protocol::EventMsg::ThreadRolledBack(_))
+                ),
                 fallback_created_at_ms: Some(timestamp),
                 changes,
                 realtime_item: None,

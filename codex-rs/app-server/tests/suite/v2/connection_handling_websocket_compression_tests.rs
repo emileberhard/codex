@@ -40,8 +40,7 @@ async fn websocket_compression_requires_server_feature() -> Result<()> {
             Vec::new()
         };
         let (mut process, address) =
-            spawn_websocket_server_with_args(codex_home.path(), "ws://127.0.0.1:0", &args, &[])
-                .await?;
+            spawn_websocket_server_with_args(codex_home.path(), "ws://127.0.0.1:0", &args).await?;
         let mut request = format!("ws://{address}").into_client_request()?;
         request.headers_mut().insert(
             WEBSOCKET_COMPRESSION_HEADER,

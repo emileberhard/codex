@@ -62,7 +62,7 @@ use crate::keymap::bindings_for_action;
 use crate::keymap::keymap_action_id;
 use crate::style::accent_color;
 use actions::KEYMAP_ACTIONS;
-use actions::action_label;
+pub(crate) use actions::action_label;
 use actions::binding_slot;
 use actions::format_action_binding_summary;
 #[cfg(test)]
@@ -728,8 +728,8 @@ fn key_parts_to_config_key_spec(
             if ch == '-' {
                 return Ok(format_key_spec(modifiers, "minus"));
             }
-            if !ch.is_ascii() || ch.is_ascii_control() {
-                return Err("Only printable ASCII keys can be stored in `tui.keymap`.".to_string());
+            if !KeybindingSpec::is_literal_character(ch) {
+                return Err("Only printable keys can be stored in `tui.keymap`.".to_string());
             }
             if ch.is_ascii_uppercase() {
                 modifiers.insert(KeyModifiers::SHIFT);
@@ -822,6 +822,7 @@ mod tests {
     fn fast_mode_action_filter() -> KeymapActionFilter {
         KeymapActionFilter {
             fast_mode_enabled: true,
+            ..Default::default()
         }
     }
 
@@ -895,11 +896,16 @@ mod tests {
 
     #[test]
     fn picker_covers_every_replaceable_action() {
-        let runtime = RuntimeKeymap::defaults();
+        let keymap = TuiKeymap::default();
+        let runtime = RuntimeKeymap::for_session(&keymap, /*workspace*/ true).unwrap();
         let params = build_keymap_picker_params_with_filter(
             &runtime,
-            &TuiKeymap::default(),
-            fast_mode_action_filter(),
+            &keymap,
+            KeymapActionFilter {
+                fast_mode_enabled: true,
+                multi_backend_enabled: true,
+                workspace_enabled: true,
+            },
         );
         let all_tab = selection_tab(&params, KEYMAP_ALL_TAB_ID);
 
@@ -1154,6 +1160,8 @@ mod tests {
                 ("Toggle Vim Mode", Some("unbound"), false),
                 ("Previous Permission Mode", Some("unbound"), false),
                 ("Next Permission Mode", Some("unbound"), false),
+                ("Scroll Up", Some("unbound"), false),
+                ("Scroll Down", Some("unbound"), false),
                 ("Kill Whole Line", Some("unbound"), false),
             ]
         );
@@ -1272,13 +1280,21 @@ mod tests {
 
     #[test]
     fn picker_all_tab_items_remain_searchable() {
-        let runtime = RuntimeKeymap::defaults();
-        let params = build_keymap_picker_params(&runtime, &TuiKeymap::default());
+        let keymap = TuiKeymap::default();
+        let runtime = RuntimeKeymap::for_session(&keymap, /*workspace*/ true).unwrap();
+        let params = build_keymap_picker_params_with_filter(
+            &runtime,
+            &keymap,
+            KeymapActionFilter {
+                workspace_enabled: true,
+                ..Default::default()
+            },
+        );
         let all_tab = selection_tab(&params, KEYMAP_ALL_TAB_ID);
         let snapshot = all_tab
             .items
             .iter()
-            .take(12)
+            .take(13)
             .map(|item| {
                 format!(
                     "{} | {} | {}",
@@ -1320,9 +1336,8 @@ mod tests {
 
     #[test]
     fn picker_custom_render_snapshot() {
-        let keymap =
-            keymap_with_replacement(&TuiKeymap::default(), "composer", "submit", "ctrl-enter")
-                .expect("replace binding");
+        let keymap = keymap_with_replacement(&TuiKeymap::default(), "chat", "scroll_up", "f12")
+            .expect("replace binding");
         let runtime = RuntimeKeymap::from_config(&keymap).expect("runtime keymap");
         let params = build_keymap_picker_params(&runtime, &keymap);
 
@@ -1366,19 +1381,6 @@ mod tests {
             format_action_binding_summary(&runtime, "global", "open_transcript"),
             "ctrl-t, ctrl-x ctrl-t"
         );
-    }
-
-    #[test]
-    fn picker_narrow_uses_compact_tabs() {
-        let runtime = RuntimeKeymap::defaults();
-        let params = build_keymap_picker_params(&runtime, &TuiKeymap::default());
-        let rendered = render_picker(params, /*width*/ 78);
-
-        assert!(rendered.contains("Keymap"));
-        assert!(rendered.contains("Open Transcript"));
-        assert!(rendered.contains("ctrl-t"));
-        assert!(!rendered.contains("Selected Action"));
-        assert!(!rendered.contains("Source: default keymap"));
     }
 
     #[test]
@@ -1569,15 +1571,17 @@ mod tests {
     #[test]
     fn debug_view_uses_custom_binding_source() {
         let keymap =
-            keymap_with_replacement(&TuiKeymap::default(), "global", "copy", "ctrl-x").unwrap();
+            keymap_with_replacement(&TuiKeymap::default(), "global", "copy", "ctrl-в").unwrap();
         let runtime = RuntimeKeymap::from_config(&keymap).unwrap();
         let mut view = build_keymap_debug_view(&runtime, &keymap);
 
-        view.handle_key_event(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        view.handle_key_event(KeyEvent {
+            base_layout: Some(('d', KeyModifiers::CONTROL)),
+            ..KeyEvent::new(KeyCode::Char('в'), KeyModifiers::CONTROL)
+        });
 
         let rendered = render_debug(&view, /*width*/ 100);
-        assert!(rendered.contains("global.copy (Copy)"));
-        assert!(rendered.contains("[Custom]"));
+        assert_snapshot!("keymap_debug_view_custom_binding", rendered);
     }
 
     #[test]

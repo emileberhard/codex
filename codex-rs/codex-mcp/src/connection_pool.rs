@@ -9,27 +9,69 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::Weak;
 use std::time::Duration;
+use std::time::Instant;
 
 use codex_async_utils::OrCancelExt;
 use codex_connectors::ConnectorRuntimeContextKey;
 use codex_login::AuthChangeState;
 use codex_login::AuthManager;
 use codex_rmcp_client::ElicitationResponse;
+use codex_rmcp_client::RequestScope;
+use codex_rmcp_client::RmcpClient;
 use codex_rmcp_client::SendElicitation;
 use futures::FutureExt;
+use futures::future::BoxFuture;
+use futures::future::Shared;
 use rmcp::model::ElicitationAction;
 use rmcp::model::ProtocolVersion;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
 use crate::client_tool_catalog::ClientToolCatalog;
 use crate::client_tool_catalog::ToolCatalogSnapshot;
 use crate::rmcp_client::ManagedClient;
 use crate::rmcp_client::ManagedClientFuture;
+use crate::rmcp_client::StartupMeasurement;
 use crate::rmcp_client::StartupOutcomeError;
 use crate::rmcp_client::list_tools_for_client_uncached;
 use crate::server::McpServerConnectionIdentity;
 use crate::tool_catalog_cache::McpToolCatalogCacheContext;
+
+/// Opt-in resource lifecycle for negotiated stdio connections. Tool calls and resource reads
+/// carry a host-owned lease ID. Catalog requests remain independent of a particular lease.
+pub(crate) const LEASE_CAPABILITY: &str = "codex/connection-lease";
+/// Request metadata set by the host when a connection lease is negotiated.
+pub const LEASE_META_KEY: &str = "codex/connectionLease";
+const LEASE_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone)]
+pub(crate) struct ServerLease {
+    pub(crate) id: Uuid,
+    pub(crate) requests: RequestScope,
+    opened: Shared<BoxFuture<'static, Result<(), StartupOutcomeError>>>,
+}
+
+impl ServerLease {
+    async fn release(self, client: &RmcpClient, entry: &Arc<Entry>) {
+        if self.opened.await.is_err() {
+            return;
+        }
+        // MCP cancellation has no acknowledgement. The server owns any handler still
+        // winding down after it receives these cancellation writes and then release.
+        self.requests.cancel_and_wait().await;
+        if let Err(error) = client
+            .send_custom_request(
+                "codex/connection/release",
+                Some(serde_json::json!({"leaseId": self.id})),
+            )
+            .await
+        {
+            entry.remove_from_pool();
+            tracing::warn!(%error, "failed to release a server-side MCP lease");
+        }
+    }
+}
 
 /// Process-owned registry for compatible local stdio servers using MCP 2026-07-28.
 #[derive(Clone, Default)]
@@ -68,6 +110,7 @@ impl PartialEq for ConnectionKey {
 }
 
 struct Entry {
+    runtime: tokio::runtime::Handle,
     key: ConnectionKey,
     client: ManagedClientFuture,
     capabilities: Arc<Mutex<Option<serde_json::Value>>>,
@@ -86,7 +129,7 @@ struct LeaseOwners;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AcquisitionRole {
-    Creator,
+    Creator(Instant),
     Joiner,
 }
 
@@ -106,7 +149,7 @@ impl Entry {
         cache_context: Option<&McpToolCatalogCacheContext>,
     ) -> Result<Arc<ClientToolCatalog>, StartupOutcomeError> {
         // Listing must not update another chat's catalog or wait for its calls.
-        let listed = if role == AcquisitionRole::Creator {
+        let listed = if matches!(role, AcquisitionRole::Creator(_)) {
             client.tool_catalog.read(|snapshot| snapshot).await
         } else {
             let fetch_ticket = cache_context.map(|context| (context, context.begin_fetch()));
@@ -154,6 +197,7 @@ pub(crate) struct ConnectionLease {
     owner: Mutex<Option<Arc<LeaseOwners>>>,
     cancellation: CancellationToken,
     slot: Arc<ConnectionSlot>,
+    server_lease: OnceLock<ServerLease>,
 }
 
 /// Tracks an acquisition without retaining its lease, including before startup completes.
@@ -202,6 +246,22 @@ pub(crate) enum ConnectionSharing {
     Shared(Arc<ConnectionLease>),
 }
 
+impl ConnectionSharing {
+    /// Identifies this chat to servers that negotiated per-chat leases.
+    pub(crate) fn server_lease(&self) -> Option<&ServerLease> {
+        match self {
+            Self::Shared(lease) => lease.server_lease.get(),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) struct ConnectionAttempt {
+    pub(crate) result: Result<ManagedClient, StartupOutcomeError>,
+    /// Only new connections are timed, through lease registration even if it fails.
+    pub(crate) measurement: Option<StartupMeasurement>,
+}
+
 impl McpConnectionPool {
     pub(crate) async fn connect(
         &self,
@@ -211,58 +271,82 @@ impl McpConnectionPool {
         tool_catalog_cache_context: Option<McpToolCatalogCacheContext>,
         cancellation: CancellationToken,
         start: impl Fn(CancellationToken, Option<CancellationToken>) -> ManagedClientFuture + Sync,
-    ) -> Result<ManagedClient, StartupOutcomeError> {
-        let (lease, role) = self
-            .acquire(key, &slot, Arc::clone(&capabilities), &cancellation, &start)
-            .or_cancel(&cancellation)
-            .await
-            .unwrap_or(Err(StartupOutcomeError::Cancelled))?;
-        let outcome = tokio::select! {
-            outcome = lease.entry.client.clone() => Some(outcome),
-            () = lease.entry.sharing_declined.cancelled(), if role == AcquisitionRole::Joiner => None,
-            () = cancellation.cancelled() => return Err(StartupOutcomeError::Cancelled),
-        };
-        match outcome {
-            Some(Ok(mut client))
-                if role == AcquisitionRole::Creator
-                    || matches!(client.connection_sharing, ConnectionSharing::Negotiated) =>
-            {
-                let shared_capabilities = lease
-                    .entry
-                    .capabilities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                *capabilities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = shared_capabilities;
-                client.connection_sharing =
-                    if matches!(client.connection_sharing, ConnectionSharing::Negotiated) {
-                        client.client.enable_request_cancellation();
-                        client.tool_catalog = lease
-                            .entry
-                            .tool_catalog_for_chat(
-                                &client,
-                                role,
-                                tool_catalog_cache_context.as_ref(),
-                            )
+    ) -> ConnectionAttempt {
+        let mut started_at = None;
+        let result = async {
+            let (lease, role) = self
+                .acquire(key, &slot, Arc::clone(&capabilities), &cancellation, &start)
+                .or_cancel(&cancellation)
+                .await
+                .unwrap_or(Err(StartupOutcomeError::Cancelled))?;
+            let outcome = tokio::select! {
+                outcome = lease.entry.client.clone() => Some(outcome),
+                () = lease.entry.sharing_declined.cancelled(), if role == AcquisitionRole::Joiner => None,
+                () = cancellation.cancelled() => return Err(StartupOutcomeError::Cancelled),
+            };
+            let mut client = match (role, outcome) {
+                (AcquisitionRole::Creator(start), Some(result)) => {
+                    started_at = Some(start);
+                    result?
+                }
+                (AcquisitionRole::Joiner, Some(Ok(client)))
+                    if matches!(client.connection_sharing, ConnectionSharing::Negotiated) =>
+                {
+                    client
+                }
+                _ => {
+                    // Older or failed servers leave other chats to initialize privately
+                    // with their own elicitation authority.
+                    drop(lease);
+                    started_at = Some(Instant::now());
+                    return start(cancellation, /*sharing_declined*/ None).await;
+                }
+            };
+            let shared_capabilities = lease
+                .entry
+                .capabilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let server_tracks_leases = shared_capabilities
+                .as_ref()
+                .and_then(|caps| caps.get("extensions"))
+                .and_then(|caps| caps.get(LEASE_CAPABILITY))
+                .is_some();
+            *capabilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = shared_capabilities;
+            client.connection_sharing =
+                if matches!(client.connection_sharing, ConnectionSharing::Negotiated) {
+                    client.client.enable_request_cancellation();
+                    client.tool_catalog = lease
+                        .entry
+                        .tool_catalog_for_chat(
+                            &client,
+                            role,
+                            tool_catalog_cache_context.as_ref(),
+                        )
+                        .or_cancel(&cancellation)
+                        .await
+                        .unwrap_or(Err(StartupOutcomeError::Cancelled))?;
+                    if server_tracks_leases {
+                        lease
+                            .open_on_server(Arc::clone(&client.client))
                             .or_cancel(&cancellation)
                             .await
                             .unwrap_or(Err(StartupOutcomeError::Cancelled))?;
-                        ConnectionSharing::Shared(lease)
-                    } else {
-                        lease.entry.remove_from_pool();
-                        ConnectionSharing::Owned(lease)
-                    };
-                Ok(client)
-            }
-            Some(Err(error)) if role == AcquisitionRole::Creator => Err(error),
-            _ => {
-                // Older or failed servers leave other chats to initialize privately
-                // with their own elicitation authority.
-                drop(lease);
-                start(cancellation, /*sharing_declined*/ None).await
-            }
+                    }
+                    ConnectionSharing::Shared(lease)
+                } else {
+                    lease.entry.remove_from_pool();
+                    ConnectionSharing::Owned(lease)
+                };
+            Ok(client)
+        }
+        .await;
+        ConnectionAttempt {
+            measurement: started_at.map(|start| StartupMeasurement::new(start, &result)),
+            result,
         }
     }
 
@@ -310,12 +394,14 @@ impl McpConnectionPool {
                 } else {
                     let startup_cancellation = CancellationToken::new();
                     let sharing_declined = CancellationToken::new();
+                    let started_at = Instant::now();
                     let client =
                         start(startup_cancellation.clone(), Some(sharing_declined.clone()));
                     // Startup belongs to the connection, including if its first chat is cancelled.
                     tokio::spawn(client.clone());
                     let owner = Arc::new(LeaseOwners);
                     let entry = Arc::new(Entry {
+                        runtime: tokio::runtime::Handle::current(),
                         key: key.clone(),
                         client,
                         capabilities: Arc::clone(&capabilities),
@@ -326,13 +412,14 @@ impl McpConnectionPool {
                         pool: Arc::downgrade(&self.entries),
                     });
                     entries.push(Arc::downgrade(&entry));
-                    (entry, owner, AcquisitionRole::Creator)
+                    (entry, owner, AcquisitionRole::Creator(started_at))
                 };
                 let lease = Arc::new(ConnectionLease {
                     entry,
                     owner: Mutex::new(Some(owner)),
                     cancellation: lease_cancellation,
                     slot: Arc::clone(slot),
+                    server_lease: OnceLock::new(),
                 });
                 *state = SlotState::Acquired(Arc::downgrade(&lease.entry));
                 (lease, role)
@@ -354,29 +441,92 @@ impl ConnectionLease {
         &self.cancellation
     }
 
-    /// Returns the slot tracking shutdown when this chat releases the last lease.
+    /// Register a unique logical owner before publishing the chat's client. Release retains
+    /// the same future so cancellation during open cannot reorder the two lifecycle requests.
+    async fn open_on_server(&self, client: Arc<RmcpClient>) -> Result<(), StartupOutcomeError> {
+        let id = Uuid::new_v4();
+        let opened = async move {
+            client
+                .send_custom_request(
+                    "codex/connection/open",
+                    Some(serde_json::json!({"leaseId": id})),
+                )
+                .await
+                .map(|_| ())
+                .map_err(StartupOutcomeError::from)
+        }
+        .boxed()
+        .shared();
+        let opened = {
+            // Publish while we still own the lease so a racing unload will wait for this open.
+            let owner = self
+                .owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if owner.is_none() {
+                return Err(StartupOutcomeError::Cancelled);
+            }
+            self.server_lease
+                .get_or_init(|| ServerLease {
+                    id,
+                    opened,
+                    requests: RequestScope::new(
+                        self.entry.runtime.clone(),
+                        self.cancellation.clone(),
+                    ),
+                })
+                .opened
+                .clone()
+        };
+        // Bound chat startup while preserving the actual reply for a racing release.
+        tokio::time::timeout(LEASE_REQUEST_TIMEOUT, opened)
+            .await
+            .map_err(|_| {
+                self.entry.remove_from_pool();
+                anyhow::anyhow!("timed out waiting for the MCP server to open a connection lease")
+            })?
+    }
+
+    /// Track this chat's server-side release or the final shutdown of the physical connection.
     pub(crate) fn release(&self) -> Option<&ConnectionSlot> {
         self.cancellation.cancel();
         let mut owner = self
             .owner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::into_inner(owner.take()?)?;
-        self.entry.cancellation.cancel();
-        self.entry.remove_from_pool();
-        let client = self.entry.client.clone();
-        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let server_lease = if Arc::into_inner(owner.take()?).is_some() {
+            self.entry.cancellation.cancel();
+            self.entry.remove_from_pool();
+            None
+        } else {
+            Some(self.server_lease.get()?.clone())
+        };
+        let entry = Arc::clone(&self.entry);
         // The chat must be able to await its final release even when cancellation drops the lease.
         let tasks = self.slot.shutdown_tasks.get_or_init(TaskTracker::new);
-        drop(tasks.spawn_on(
-            async move {
-                match client.await {
-                    Ok(client) => client.client.shutdown().await,
-                    Err(error) => error.wait_for_shutdown().await,
+        let completion = tasks.token();
+        self.entry.runtime.spawn(async move {
+            match (entry.client.clone().await, server_lease) {
+                (Ok(client), None) => client.client.shutdown().await,
+                (Ok(client), Some(lease)) => {
+                    let release = lease
+                        .release(&client.client, &entry)
+                        .or_cancel(&entry.cancellation);
+                    tokio::pin!(release);
+                    if tokio::time::timeout(LEASE_REQUEST_TIMEOUT, &mut release)
+                        .await
+                        .is_err()
+                    {
+                        // Let the chat unload. A late open reply or cancellation write
+                        // must still precede release while other chats own the connection.
+                        entry.remove_from_pool();
+                        drop(completion);
+                        let _ = release.await;
+                    }
                 }
-            },
-            &runtime,
-        ));
+                (Err(error), _) => error.wait_for_shutdown().await,
+            }
+        });
         Some(&self.slot)
     }
 }

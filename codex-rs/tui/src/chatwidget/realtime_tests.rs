@@ -63,6 +63,16 @@ fn activate_voice(chat: &mut ChatWidget) -> ThreadId {
     thread_id
 }
 
+pub(crate) fn start_voice_attempt_for_test(
+    chat: &mut ChatWidget,
+    thread_id: ThreadId,
+    attempt_id: u64,
+) {
+    chat.realtime_conversation.thread_id = Some(thread_id);
+    chat.realtime_conversation.attempt_id = attempt_id;
+    chat.realtime_conversation.phase = RealtimeConversationPhase::Starting;
+}
+
 pub(crate) fn activate_voice_for_thread(chat: &mut ChatWidget, thread_id: ThreadId) {
     chat.thread_id = Some(thread_id);
     chat.realtime_conversation.phase = RealtimeConversationPhase::Active;
@@ -84,6 +94,7 @@ fn user_item(text: &str) -> ThreadItemPayload {
 
 fn agent_item(item_id: &str, text: &str, phase: Option<MessagePhase>) -> ThreadItemPayload {
     ThreadItemPayload::AgentMessage {
+        moderation: None,
         id: item_id.to_string(),
         text: text.to_string(),
         phase,
@@ -135,6 +146,7 @@ fn finish_turn(
             thread_id: thread_id.to_string(),
             turn: Turn {
                 id: turn_id.to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items: items.into_iter().map(ThreadItem::untimed).collect(),
                 items_view: TurnItemsView::Summary,

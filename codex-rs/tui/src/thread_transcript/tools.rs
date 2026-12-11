@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use crate::exec_cell::CommandOutput;
 use crate::exec_cell::ExecCell;
+use crate::exec_cell::command_output_line;
 use crate::exec_cell::new_active_exec_command;
+use crate::exec_cell::plain_output_text;
 use crate::history_cell::McpInvocation;
 use crate::history_cell::McpToolCallCell;
 use crate::history_cell::PlainHistoryCell;
@@ -27,7 +29,9 @@ use ratatui::text::Line;
 /// Preserve status and output when replay cannot reconstruct a rich completed tool cell.
 /// Declined commands never ran, and historical terminal interactions do not carry stdin details.
 /// Pending items retain their last known state without starting a running clock.
-pub(crate) fn historical_tool_fallback(item: &ThreadItemPayload) -> Option<PlainHistoryCell> {
+pub(crate) fn historical_tool_fallback(
+    item: &ThreadItemPayload,
+) -> Option<crate::history_cell::LabeledToolCell> {
     let lines = match item {
         ThreadItemPayload::CommandExecution {
             command,
@@ -65,16 +69,16 @@ pub(crate) fn historical_tool_fallback(item: &ThreadItemPayload) -> Option<Plain
                 status_line.dim().into(),
             ];
             if let Some(output) = aggregated_output {
-                lines.extend(
-                    output
-                        .lines()
-                        .map(|line| vec!["  ".dim(), line.trim_end().to_string().dim()].into()),
-                );
+                lines.extend(output.lines().map(|raw| {
+                    let text = plain_output_text(command_output_line(raw).into_owned());
+                    vec!["  ".dim(), text.dim()].into()
+                }));
             }
             lines
         }
         ThreadItemPayload::McpToolCall {
             server,
+            environment_id,
             tool,
             status,
             result,
@@ -86,6 +90,10 @@ pub(crate) fn historical_tool_fallback(item: &ThreadItemPayload) -> Option<Plain
                 McpToolCallStatus::Completed => "Completed · result unavailable",
                 McpToolCallStatus::Failed => "Failed · result unavailable",
             };
+            let server = crate::app_server_approval_conversions::mcp_server_label(
+                server,
+                environment_id.as_deref(),
+            );
             vec![format!("mcp tool: {server}/{tool} · {status}").dim().into()]
         }
         ThreadItemPayload::CollabAgentToolCall {
@@ -108,7 +116,16 @@ pub(crate) fn historical_tool_fallback(item: &ThreadItemPayload) -> Option<Plain
         }
         _ => return None,
     };
-    Some(PlainHistoryCell::new(lines))
+    let cell = PlainHistoryCell::new(lines);
+    Some(match item {
+        ThreadItemPayload::CommandExecution {
+            status: CommandExecutionStatus::Declined,
+            command,
+            ..
+        } => cell.with_tool_label(format!("Declined · {command}")),
+        ThreadItemPayload::CommandExecution { .. } => cell.with_tool_header(/*count*/ 2),
+        _ => cell.with_tool_header(/*count*/ 1),
+    })
 }
 
 // The protocol joins argv with shlex. Keep noncanonical legacy commands verbatim.
@@ -196,6 +213,7 @@ impl McpHistory {
         let ThreadItemPayload::McpToolCall {
             id,
             server,
+            environment_id,
             tool,
             status,
             arguments,
@@ -227,6 +245,7 @@ impl McpHistory {
             id,
             invocation: McpInvocation {
                 server,
+                environment_id,
                 tool,
                 arguments: Some(arguments),
             },

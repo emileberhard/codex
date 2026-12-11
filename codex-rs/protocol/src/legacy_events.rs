@@ -118,6 +118,8 @@ impl UserMessageItem {
             local_images: self.local_image_paths(),
             local_image_details: self.local_image_details(),
             audio: Some(self.audio_urls()),
+            audio_references: self.audio_references(),
+            audio_order: self.audio_order(),
             local_audio: self.local_audio_paths(),
             text_elements: self.text_elements(),
         }
@@ -130,23 +132,44 @@ impl UserMessageItem {
 
 impl AgentMessageItem {
     pub fn as_legacy_events(&self) -> Vec<EventMsg> {
-        self.content
-            .iter()
-            .enumerate()
-            .map(|(index, c)| match c {
-                AgentMessageContent::Text { text } => EventMsg::AgentMessage(AgentMessageEvent {
-                    source_item: Some(crate::protocol::LegacyItemSource {
-                        id: self.id.clone(),
-                        index,
-                        last: index + 1 == self.content.len(),
-                    }),
-                    message: text.clone(),
-                    phase: self.phase.clone(),
-                    memory_citation: self.memory_citation.clone(),
-                    delivery: self.delivery,
-                    questions: self.questions.clone(),
-                }),
+        let texts = self.content.iter().map(|part| match part {
+            AgentMessageContent::Text { text } => text.as_str(),
+        });
+        let source = |index, last| {
+            Some(crate::protocol::LegacyItemSource {
+                id: self.id.clone(),
+                index,
+                last,
             })
+        };
+        let event = |message, moderation, source_item| {
+            EventMsg::AgentMessage(AgentMessageEvent {
+                source_item,
+                message,
+                moderation,
+                phase: self.phase.clone(),
+                memory_citation: self.memory_citation.clone(),
+                delivery: self.delivery,
+                questions: self.questions.clone(),
+            })
+        };
+        if let Some(decision) = &self.moderation {
+            // The canonical answer has one ID even when the model supplied multiple text parts.
+            return vec![event(
+                texts.collect(),
+                Some(crate::protocol::TargetedAnswerModeration {
+                    item_id: self.id.clone(),
+                    prompt_wellbeing_results: decision.prompt_wellbeing_results.clone(),
+                    moderated: decision.moderated,
+                    display: decision.display.clone(),
+                }),
+                source(0, true),
+            )];
+        }
+        let count = self.content.len();
+        texts
+            .enumerate()
+            .map(|(index, text)| event(text.to_owned(), None, source(index, index + 1 == count)))
             .collect()
     }
 }
@@ -207,7 +230,7 @@ impl ReasoningItem {
 }
 
 impl CommandExecutionItem {
-    pub(crate) fn as_legacy_begin_event(&self, turn_id: String, started_at_ms: i64) -> EventMsg {
+    pub fn as_legacy_begin_event(&self, turn_id: String, started_at_ms: i64) -> EventMsg {
         EventMsg::ExecCommandBegin(ExecCommandBeginEvent {
             call_id: self.id.clone(),
             plugin_id: self.plugin_id.clone(),
@@ -495,6 +518,7 @@ impl ImageGenerationItem {
             saved_path: self.saved_path.clone(),
             input_images: Vec::new(),
             generation_id: None,
+            image_metadata: Default::default(),
         })
     }
 }
@@ -530,6 +554,7 @@ impl McpToolCallItem {
             turn_id,
             invocation: McpInvocation {
                 server: self.server.clone(),
+                environment_id: self.environment_id.clone(),
                 tool: self.tool.clone(),
                 arguments: (!self.arguments.is_null()).then(|| self.arguments.clone()),
             },
@@ -556,6 +581,7 @@ impl McpToolCallItem {
             turn_id,
             invocation: McpInvocation {
                 server: self.server.clone(),
+                environment_id: self.environment_id.clone(),
                 tool: self.tool.clone(),
                 arguments: (!self.arguments.is_null()).then(|| self.arguments.clone()),
             },

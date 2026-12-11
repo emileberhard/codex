@@ -114,6 +114,9 @@
         "self_serve_business_usage_based",
         "business",
         "ent26",
+        "hc_consumption",
+        "law",
+        "finserv",
         "enterprise_cbp_automation",
         "enterprise_cbp_usage_based",
         "enterprise",
@@ -159,6 +162,14 @@
     },
     "requiresOpenaiAuth": {
       "type": "boolean"
+    },
+    "userId": {
+      "default": null,
+      "description": "ChatGPT user ID belonging to this account response, when available.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

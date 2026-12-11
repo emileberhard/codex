@@ -25,6 +25,7 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
@@ -202,6 +203,7 @@ pub struct AppsDefaultConfig {
 pub struct AppToolConfig {
     pub enabled: Option<bool>,
     pub approval_mode: Option<AppToolApproval>,
+    pub approvals_reviewer: Option<ApprovalsReviewer>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
@@ -414,6 +416,8 @@ pub struct ConfigReadResponse {
 pub struct ConfigRequirements {
     /// Exact provider selection required by managed policy.
     pub model_provider: Option<String>,
+    /// Permitted inference provider IDs. An empty list permits no inference.
+    pub allowed_model_providers: Option<Vec<String>>,
     /// Complete required provider definitions, using config.toml field names.
     pub model_providers: Option<HashMap<String, JsonValue>>,
     /// Effective login methods after managed, forced-login, and workspace restrictions.
@@ -435,6 +439,11 @@ pub struct ConfigRequirements {
     pub allow_browser_and_computer_use: Option<bool>,
     pub allow_appshots: Option<bool>,
     pub allow_remote_control: Option<bool>,
+    /// Whether managed requirements allow local Codex sessions. Defaults to true,
+    /// including when an older server omits this field.
+    #[serde(default = "default_enabled")]
+    #[ts(as = "Option<_>", optional)]
+    pub allow_local: bool,
     pub computer_use: Option<ComputerUseRequirements>,
     pub browser_use: Option<BrowserUseRequirements>,
     pub in_app_browser: Option<InAppBrowserRequirements>,
@@ -505,7 +514,10 @@ pub struct FeedbackRequirements {
 #[serde(rename_all = "snake_case")]
 #[ts(export_to = "v2/")]
 pub struct OtelRequirements {
+    pub headers_helper: Option<String>,
+    pub headers_helper_refresh_interval_ms: Option<NonZeroU64>,
     pub tool_result: Option<OtelToolResultLogConfig>,
+    pub log_sse_deltas: Option<bool>,
     pub log_user_prompt: Option<bool>,
     pub log_agent_responses: Option<bool>,
     pub log_guardian_assessments: Option<bool>,
@@ -529,6 +541,8 @@ pub struct OtelToolResultLogConfig {
 #[ts(export_to = "v2/", rename_all = "kebab-case")]
 pub enum OtelExporter {
     None,
+    /// Binary OTLP/HTTP to the managed inference gateway using its saved OAuth login.
+    Gateway,
     Statsig,
     OtlpHttp {
         endpoint: String,
@@ -733,6 +747,14 @@ pub struct ConfiguredHookMatcherGroup {
     pub hooks: Vec<ConfiguredHookHandler>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase", export_to = "v2/")]
+pub enum ConfiguredHookFailurePolicy {
+    Continue,
+    Block,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(tag = "type")]
 #[ts(tag = "type", export_to = "v2/")]
@@ -751,6 +773,9 @@ pub enum ConfiguredHookHandler {
         #[serde(rename = "statusMessage")]
         #[ts(rename = "statusMessage")]
         status_message: Option<String>,
+        #[serde(rename = "onFailure")]
+        #[ts(rename = "onFailure")]
+        on_failure: Option<ConfiguredHookFailurePolicy>,
         /// Approximate token threshold for spilling this hook's `additionalContext` to disk.
         /// `null` uses 2,500 tokens; `0` disables spilling for this hook. The threshold is
         /// evaluated against the original context; a spilled preview also includes recovery
@@ -771,6 +796,18 @@ pub enum ConfiguredHookHandler {
         #[serde(rename = "statusMessage")]
         #[ts(rename = "statusMessage")]
         status_message: Option<String>,
+        #[serde(rename = "onFailure")]
+        #[ts(rename = "onFailure")]
+        on_failure: Option<ConfiguredHookFailurePolicy>,
+        /// Approximate token threshold for spilling plaintext `additionalContext` to disk.
+        /// Defaults to 2,500. For MCP hooks, `0` and values above 10,000
+        /// trigger a warning and use 10,000. Command hooks can disable spilling
+        /// with `0` or set a higher threshold. The MCP ceiling mirrors the
+        /// current default tool-output budget and may change in the future.
+        /// Encrypted hook output has a separate byte limit.
+        #[serde(rename = "additionalContextLimit")]
+        #[ts(rename = "additionalContextLimit")]
+        additional_context_limit: Option<usize>,
     },
     #[serde(rename = "prompt")]
     #[ts(rename = "prompt")]

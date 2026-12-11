@@ -16,6 +16,7 @@ use codex_protocol::turn_input::TurnInputSubmission;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::GuardianReviewResponse;
 use crate::GuardianReviewSessionOutcome;
 use crate::SessionDisposition;
 
@@ -71,6 +72,7 @@ pub async fn wait_for_guardian_review(
     deadline: ReviewDeadline,
     external_cancel: Option<&CancellationToken>,
     analytics_result: &mut GuardianReviewAnalyticsResult,
+    deny_threshold_basis_points: Option<u16>,
 ) -> ReviewTurnResult {
     let timeout = deadline.wait();
     tokio::pin!(timeout);
@@ -133,7 +135,9 @@ pub async fn wait_for_guardian_review(
                                 };
                             }
                             return ReviewTurnResult {
-                                outcome: GuardianReviewSessionOutcome::Completed(Ok(turn_complete.last_agent_message)),
+                                outcome: GuardianReviewSessionOutcome::Completed(Ok(
+                                    turn_complete.last_agent_message.map(|raw| GuardianReviewResponse::new(raw, deny_threshold_basis_points)),
+                                )),
                                 disposition: SessionDisposition::Reusable,
                                 turn_completed: true,
                             };

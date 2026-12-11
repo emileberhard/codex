@@ -5,8 +5,10 @@ use sqlx::FromRow;
 use sqlx::QueryBuilder;
 use sqlx::Sqlite;
 
-use super::super::rollout_lineage::RolloutLineage;
+use super::super::rollout_lineage::LineageWalk;
 use super::super::rollout_lineage::RolloutLineageSegment;
+use super::TurnReadOptions;
+use super::page_segments::PageSegments;
 use super::read::CursorScope;
 use super::read::HistoryCursor;
 use super::read::RolloutHistoryPosition;
@@ -22,6 +24,7 @@ use super::thread_history_error;
 use crate::ItemSortKey;
 use crate::ListItemsParams;
 use crate::ListItemsPosition;
+use crate::ListTurnsParams;
 use crate::SortDirection;
 use crate::StoredTurnItemsView;
 use crate::ThreadStoreError;
@@ -31,6 +34,46 @@ pub(super) struct SegmentPage<T> {
     pub rows: Vec<T>,
     pub next_cursor: Option<String>,
     pub backwards_cursor: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum UpdateOrdinalBoundary {
+    After(u64),
+    Before(u64),
+}
+
+#[derive(Clone, Copy)]
+enum HistoryOrdinalColumn {
+    Rollout,
+    UpdatedAt,
+}
+
+impl HistoryOrdinalColumn {
+    fn push(self, query: &mut QueryBuilder<Sqlite>) {
+        query.push(match self {
+            Self::Rollout => "rollout_ordinal",
+            Self::UpdatedAt => "updated_at_ordinal",
+        });
+    }
+}
+
+fn push_update_ordinal_boundary(
+    query: &mut QueryBuilder<Sqlite>,
+    boundary: UpdateOrdinalBoundary,
+) -> ThreadStoreResult<()> {
+    match boundary {
+        UpdateOrdinalBoundary::After(ordinal) => {
+            query
+                .push(" AND updated_at_ordinal > ")
+                .push_bind(sqlite_integer(ordinal)?);
+        }
+        UpdateOrdinalBoundary::Before(ordinal) => {
+            query
+                .push(" AND updated_at_ordinal < ")
+                .push_bind(sqlite_integer(ordinal)?);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn validate_page_size(page_size: usize) -> ThreadStoreResult<()> {
@@ -44,40 +87,41 @@ pub(super) fn validate_page_size(page_size: usize) -> ThreadStoreResult<()> {
     Ok(())
 }
 
-pub(super) enum TurnSelection {
-    All(StoredTurnItemsView),
-    Terminal,
-}
-
 pub(super) async fn page_turn_rows(
     pool: &sqlx::SqlitePool,
-    requested_thread_id: ThreadId,
-    lineage: &RolloutLineage,
-    cursor: Option<&str>,
-    page_size: usize,
-    direction: SortDirection,
-    selection: TurnSelection,
+    lineage: &mut LineageWalk<'_>,
+    params: &ListTurnsParams,
+    options: TurnReadOptions<'_>,
 ) -> ThreadStoreResult<SegmentPage<StoredTurnRow>> {
-    let items_view = match selection {
-        TurnSelection::All(view) => view,
-        TurnSelection::Terminal => StoredTurnItemsView::NotLoaded,
-    };
-    let cursor = parse_cursor(cursor, requested_thread_id, CursorScope::Turns)?;
-    let bounded = bounded_lineage(lineage, cursor.as_ref())?;
-    let lineage = &bounded;
+    let TurnReadOptions {
+        include_sources: include_metadata,
+        turn_id,
+        terminal_only,
+    } = options;
+    let ListTurnsParams {
+        items_view,
+        sort_direction: direction,
+        page_size,
+        thread_id: requested_thread_id,
+        ref cursor,
+        ..
+    } = *params;
+    let cursor = parse_cursor(cursor.as_deref(), requested_thread_id, CursorScope::Turns)?;
+    let boundary = bound_leaf(lineage, cursor.as_ref()).await?;
+    let ordinal_column = HistoryOrdinalColumn::Rollout;
     let mut rows = Vec::new();
-    for (segment_index, segment, segment_cursor) in
-        segments_from_cursor(lineage, direction, cursor.as_ref())?
-    {
-        let remaining = remaining_limit(page_size, rows.len())?;
-        if remaining == 0 {
+    let mut segments = PageSegments::from_cursor(lineage, direction, cursor).await?;
+    while rows.len() <= page_size {
+        let Some(range) = segments.next().await? else {
             break;
-        }
+        };
+        let segment = range.segment;
+        let remaining = remaining_limit(page_size, rows.len())?;
         let mut query = QueryBuilder::<Sqlite>::new("WITH observation_turns AS (");
-        if let Some(boundary) = cursor.as_ref().and_then(|cursor| cursor.boundary)
+        if let Some(boundary) = boundary
             && segment.rollout_id() == boundary.thread_id
         {
-            query.push("SELECT t.thread_id, t.turn_id, t.rollout_ordinal, v.root_turn_id, v.status, v.error_json, v.started_at, v.completed_at, v.duration_ms, v.first_user_item_id, v.final_agent_item_id FROM thread_turns t JOIN thread_turn_versions v ON v.thread_id = t.thread_id AND v.turn_id = t.turn_id WHERE v.version_ordinal = (SELECT MAX(prior.version_ordinal) FROM thread_turn_versions prior WHERE prior.thread_id = t.thread_id AND prior.turn_id = t.turn_id AND prior.version_ordinal < ")
+            query.push("SELECT t.thread_id, t.turn_id, t.client_turn_id, t.rollout_ordinal, NULL AS rollout_end_ordinal, v.root_turn_id, v.status, v.error_json, v.started_at, v.completed_at, v.duration_ms, v.first_user_item_id, v.final_agent_item_id FROM thread_turns t JOIN thread_turn_versions v ON v.thread_id = t.thread_id AND v.turn_id = t.turn_id WHERE v.version_ordinal = (SELECT MAX(prior.version_ordinal) FROM thread_turn_versions prior WHERE prior.thread_id = t.thread_id AND prior.turn_id = t.turn_id AND prior.version_ordinal < ")
                 .push_bind(sqlite_integer(boundary.end_ordinal_exclusive)?)
                 .push(")");
         } else {
@@ -97,6 +141,7 @@ pub(super) async fn page_turn_rows(
         query.push(
             r#"SELECT
     turn_id,
+    client_turn_id,
     root_turn_id,
     rollout_ordinal,
     status,
@@ -105,14 +150,29 @@ pub(super) async fn page_turn_rows(
     completed_at,
     duration_ms,
     first_user_item_id,
-    final_agent_item_id
-FROM observation_turns AS thread_turns
-WHERE thread_id =
-            "#,
+    final_agent_item_id,
+"#,
         );
+        if include_metadata {
+            // Match metadata to the same projected history as the turn summary.
+            query.push(
+                "CASE WHEN status = 'completed' AND rollout_ordinal < rollout_end_ordinal
+                  AND NOT EXISTS (SELECT 1 FROM thread_realtime_items WHERE thread_id = thread_turns.thread_id)
+                  AND NOT EXISTS (SELECT 1 FROM thread_items
+                                  WHERE thread_id = thread_turns.thread_id AND turn_id = thread_turns.turn_id
+                                    AND updated_at_ordinal > thread_turns.rollout_end_ordinal)
+                  THEN rollout_end_ordinal END",
+            );
+        } else {
+            query.push("NULL");
+        }
+        query.push(" AS metadata_position FROM thread_turns WHERE thread_id = ");
         query.push_bind(segment.rollout_id().to_string());
-        push_segment_range(&mut query, segment)?;
-        for newer_segment in &lineage.segments()[segment_index + 1..] {
+        if let Some(turn_id) = turn_id {
+            query.push(" AND turn_id = ").push_bind(turn_id);
+        }
+        push_segment_range(&mut query, segment, ordinal_column)?;
+        for newer_segment in range.newer {
             query
                 .push(" AND NOT EXISTS (SELECT 1 FROM thread_turns AS newer_turn WHERE newer_turn.thread_id = ")
                 .push_bind(newer_segment.rollout_id().to_string())
@@ -125,11 +185,11 @@ WHERE thread_id =
             }
             query.push(")");
         }
-        if matches!(selection, TurnSelection::Terminal) {
+        if terminal_only {
             query.push(" AND status != 'inProgress'");
         }
-        push_cursor_clause(&mut query, direction, segment_cursor)?;
-        push_order_and_limit(&mut query, direction, remaining);
+        push_cursor_clause(&mut query, direction, range.cursor.as_ref(), ordinal_column)?;
+        push_order_and_limit(&mut query, direction, remaining, ordinal_column);
         if matches!(items_view, StoredTurnItemsView::Summary) {
             query.push(
                 r#"
@@ -192,13 +252,16 @@ LEFT JOIN visible_items AS final_agent
                 })
                 .collect::<ThreadStoreResult<Vec<_>>>()?,
         );
+        if turn_id.is_some() && !rows.is_empty() {
+            break;
+        }
     }
     finish_page(
         requested_thread_id,
         CursorScope::Turns,
         rows,
         page_size,
-        cursor.as_ref().and_then(|cursor| cursor.boundary),
+        boundary,
     )
 }
 
@@ -235,7 +298,7 @@ fn push_summary_item_join(
 
 pub(super) async fn page_item_rows(
     pool: &sqlx::SqlitePool,
-    lineage: &RolloutLineage,
+    lineage: &mut LineageWalk<'_>,
     params: &ListItemsParams,
 ) -> ThreadStoreResult<SegmentPage<StoredThreadItemRow>> {
     let (cursor, anchor_item_id) = match params.position.as_ref() {
@@ -243,41 +306,38 @@ pub(super) async fn page_item_rows(
         Some(ListItemsPosition::ItemAnchor { item_id }) => (None, Some(item_id.as_str())),
         None => (None, None),
     };
+    let update_boundary = match (
+        params.after_updated_at_ordinal,
+        params.before_updated_at_ordinal,
+    ) {
+        (Some(_), Some(_)) => {
+            return Err(ThreadStoreError::InvalidRequest {
+                message: "after and before update ordinals are mutually exclusive".to_string(),
+            });
+        }
+        (Some(ordinal), None) => Some(UpdateOrdinalBoundary::After(ordinal)),
+        (None, Some(ordinal)) => Some(UpdateOrdinalBoundary::Before(ordinal)),
+        (None, None) => None,
+    };
+    // Keep update replay eager, including when its rows are sorted by creation time.
+    if update_boundary.is_some() {
+        lineage.resolve_all().await?;
+    }
     if anchor_item_id.is_some()
-        && (params.sort_key != ItemSortKey::CreatedAtOrdinal
-            || params.after_updated_at_ordinal.is_some())
+        && (params.sort_key != ItemSortKey::CreatedAtOrdinal || update_boundary.is_some())
     {
         return Err(ThreadStoreError::InvalidRequest {
-            message: "item anchors require creation-order paging without an update watermark"
+            message: "item anchors require creation-order paging without an update boundary"
                 .to_string(),
         });
     }
-    // Update ordinals are local to a rollout. Forked lineages need a structured
-    // watermark before incremental replay can safely span their segments.
-    if params.after_updated_at_ordinal.is_some() && lineage.segments().len() > 1 {
-        return Err(ThreadStoreError::InvalidRequest {
-            message: "incremental item replay is not supported for forked threads".to_string(),
-        });
-    }
     if matches!(params.sort_key, ItemSortKey::UpdatedAtOrdinal) {
-        let Some(after_updated_at_ordinal) = params.after_updated_at_ordinal else {
+        let Some(update_boundary) = update_boundary else {
             return Err(ThreadStoreError::InvalidRequest {
-                message: "update-ordinal item sorting requires an update watermark".to_string(),
+                message: "update-ordinal item sorting requires an update boundary".to_string(),
             });
         };
-        let [segment] = lineage.segments() else {
-            return Err(ThreadStoreError::Internal {
-                message: "update-ordinal item paging requires one rollout segment".to_string(),
-            });
-        };
-        return page_updated_item_rows(
-            pool,
-            segment.rollout_id(),
-            params,
-            cursor,
-            after_updated_at_ordinal,
-        )
-        .await;
+        return page_updated_item_rows(pool, lineage, params, cursor, update_boundary).await;
     }
     let cursor = if let Some(anchor_item_id) = anchor_item_id {
         let turn_id = params
@@ -291,13 +351,13 @@ pub(super) async fn page_item_rows(
             return Err(invalid_item_anchor());
         }
         let mut anchor = None;
-        for segment in lineage.segments() {
+        for segment in lineage.resolve_all().await?.iter().rev() {
             let mut query = QueryBuilder::<Sqlite>::new(
                 "SELECT rollout_ordinal FROM thread_items WHERE thread_id = ",
             );
             query.push_bind(segment.rollout_id().to_string());
             query.push(" AND item_id = ").push_bind(anchor_item_id);
-            push_segment_range(&mut query, segment)?;
+            push_segment_range(&mut query, segment, HistoryOrdinalColumn::Rollout)?;
             query.push(" AND turn_id = ").push_bind(turn_id);
             if let Some(ordinal) = query
                 .build_query_scalar::<i64>()
@@ -324,16 +384,16 @@ pub(super) async fn page_item_rows(
             CursorScope::ItemsByFirstProjectionV2,
         )?
     };
-    let bounded = bounded_lineage(lineage, cursor.as_ref())?;
-    let lineage = &bounded;
+    let boundary = bound_leaf(lineage, cursor.as_ref()).await?;
+    let ordinal_column = HistoryOrdinalColumn::Rollout;
     let mut rows = Vec::new();
-    for (_, segment, segment_cursor) in
-        segments_from_cursor(lineage, params.sort_direction, cursor.as_ref())?
-    {
-        let remaining = remaining_limit(params.page_size, rows.len())?;
-        if remaining == 0 {
+    let mut segments = PageSegments::from_cursor(lineage, params.sort_direction, cursor).await?;
+    while rows.len() <= params.page_size {
+        let Some(range) = segments.next().await? else {
             break;
-        }
+        };
+        let segment = range.segment;
+        let remaining = remaining_limit(params.page_size, rows.len())?;
         let mut query = QueryBuilder::<Sqlite>::new("WITH visible_items AS (");
         push_visible_items(&mut query, segment)?;
         query.push(
@@ -342,11 +402,10 @@ pub(super) async fn page_item_rows(
         query
             .push(" WHERE thread_id = ")
             .push_bind(segment.rollout_id().to_string());
-        push_segment_range(&mut query, segment)?;
-        if let Some(after_updated_at_ordinal) = params.after_updated_at_ordinal {
-            query
-                .push(" AND updated_at_ordinal > ")
-                .push_bind(sqlite_integer(after_updated_at_ordinal)?);
+        push_segment_range(&mut query, segment, ordinal_column)?;
+        if let Some(update_boundary) = update_boundary {
+            push_segment_range(&mut query, segment, HistoryOrdinalColumn::UpdatedAt)?;
+            push_update_ordinal_boundary(&mut query, update_boundary)?;
         }
         if let Some(turn_id) = params.turn_id.as_deref() {
             query.push(" AND turn_id = ").push_bind(turn_id);
@@ -359,8 +418,13 @@ pub(super) async fn page_item_rows(
             }
             ids.push_unseparated(")");
         }
-        push_cursor_clause(&mut query, params.sort_direction, segment_cursor)?;
-        push_order_and_limit(&mut query, params.sort_direction, remaining);
+        push_cursor_clause(
+            &mut query,
+            params.sort_direction,
+            range.cursor.as_ref(),
+            ordinal_column,
+        )?;
+        push_order_and_limit(&mut query, params.sort_direction, remaining, ordinal_column);
         rows.extend(
             query
                 .build()
@@ -377,69 +441,68 @@ pub(super) async fn page_item_rows(
         CursorScope::ItemsByFirstProjectionV2,
         rows,
         params.page_size,
-        cursor.as_ref().and_then(|cursor| cursor.boundary),
+        boundary,
     )
 }
 
 async fn page_updated_item_rows(
     pool: &sqlx::SqlitePool,
-    rollout_id: ThreadId,
+    lineage: &mut LineageWalk<'_>,
     params: &ListItemsParams,
     cursor: Option<&str>,
-    after_updated_at_ordinal: u64,
+    update_boundary: UpdateOrdinalBoundary,
 ) -> ThreadStoreResult<SegmentPage<StoredThreadItemRow>> {
     let cursor = parse_cursor(
         cursor,
         params.thread_id,
         CursorScope::ItemsByUpdatedAtOrdinal,
     )?;
-    let mut query = QueryBuilder::<Sqlite>::new(
-        r#"
+    if cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.boundary.is_some())
+    {
+        return Err(invalid_cursor("bounded update-order cursor"));
+    }
+    let ordinal_column = HistoryOrdinalColumn::UpdatedAt;
+    let mut rows = Vec::new();
+    let mut segments = PageSegments::from_cursor(lineage, params.sort_direction, cursor).await?;
+    while rows.len() <= params.page_size {
+        let Some(range) = segments.next().await? else {
+            break;
+        };
+        let segment = range.segment;
+        let remaining = remaining_limit(params.page_size, rows.len())?;
+        let mut query = QueryBuilder::<Sqlite>::new(
+            r#"
 SELECT turn_id, item_id, updated_at_ordinal AS rollout_ordinal, rollout_ordinal AS started_at_ordinal, updated_at_ordinal, created_at_ms, started_at_ms, item_json, is_complete, completed_at_ms
 FROM thread_items
 WHERE thread_id =
         "#,
-    );
-    query
-        .push_bind(rollout_id.to_string())
-        .push(" AND updated_at_ordinal > ")
-        .push_bind(sqlite_integer(after_updated_at_ordinal)?);
-    if let Some(turn_id) = params.turn_id.as_deref() {
-        query.push(" AND turn_id = ").push_bind(turn_id);
-    }
-    if let Some(cursor) = cursor {
-        if cursor.boundary.is_some() {
-            return Err(invalid_cursor("bounded update-order cursor"));
+        );
+        query.push_bind(segment.rollout_id().to_string());
+        push_segment_range(&mut query, segment, ordinal_column)?;
+        push_update_ordinal_boundary(&mut query, update_boundary)?;
+        if let Some(turn_id) = params.turn_id.as_deref() {
+            query.push(" AND turn_id = ").push_bind(turn_id);
         }
-        let comparator = match (params.sort_direction, cursor.include_anchor) {
-            (SortDirection::Asc, true) => ">=",
-            (SortDirection::Asc, false) => ">",
-            (SortDirection::Desc, true) => "<=",
-            (SortDirection::Desc, false) => "<",
-        };
-        query
-            .push(" AND updated_at_ordinal ")
-            .push(comparator)
-            .push(" ")
-            .push_bind(sqlite_integer(cursor.rollout_ordinal)?);
+        push_cursor_clause(
+            &mut query,
+            params.sort_direction,
+            range.cursor.as_ref(),
+            ordinal_column,
+        )?;
+        push_order_and_limit(&mut query, params.sort_direction, remaining, ordinal_column);
+        rows.extend(
+            query
+                .build()
+                .fetch_all(pool)
+                .await
+                .map_err(thread_history_error)?
+                .into_iter()
+                .map(stored_thread_item_row)
+                .collect::<ThreadStoreResult<Vec<_>>>()?,
+        );
     }
-    let order = match params.sort_direction {
-        SortDirection::Asc => "ASC",
-        SortDirection::Desc => "DESC",
-    };
-    query
-        .push(" ORDER BY updated_at_ordinal ")
-        .push(order)
-        .push(" LIMIT ")
-        .push_bind(remaining_limit(params.page_size, /*row_count*/ 0)?);
-    let rows = query
-        .build()
-        .fetch_all(pool)
-        .await
-        .map_err(thread_history_error)?
-        .into_iter()
-        .map(stored_thread_item_row)
-        .collect::<ThreadStoreResult<Vec<_>>>()?;
     finish_page(
         params.thread_id,
         CursorScope::ItemsByUpdatedAtOrdinal,
@@ -449,56 +512,23 @@ WHERE thread_id =
     )
 }
 
-fn bounded_lineage(
-    lineage: &RolloutLineage,
+async fn bound_leaf(
+    lineage: &mut LineageWalk<'_>,
     cursor: Option<&HistoryCursor>,
-) -> ThreadStoreResult<RolloutLineage> {
-    let mut bounded = lineage.clone();
-    if let Some(boundary) = cursor.and_then(|cursor| cursor.boundary) {
-        let segment = bounded
-            .segments
-            .last_mut()
-            .filter(|segment| segment.rollout_id() == boundary.thread_id)
-            .ok_or_else(|| invalid_cursor("observation history was replaced"))?;
-        if boundary.end_ordinal_exclusive < segment.start_ordinal() {
-            return Err(invalid_cursor("observation boundary outside lineage"));
-        }
-        segment.end = Some(boundary);
-    }
-    Ok(bounded)
-}
-
-fn segments_from_cursor<'a>(
-    lineage: &'a RolloutLineage,
-    direction: SortDirection,
-    cursor: Option<&'a HistoryCursor>,
-) -> ThreadStoreResult<Vec<(usize, &'a RolloutLineageSegment, Option<&'a HistoryCursor>)>> {
-    let segments = lineage.segments();
-    let cursor_index = cursor
-        .map(|cursor| {
-            lineage
-                .segment_index_for_ordinal(cursor.rollout_ordinal)
-                .ok_or_else(|| invalid_cursor("position outside thread lineage"))
-        })
-        .transpose()?;
-    let indexes: Vec<usize> = match direction {
-        SortDirection::Asc => (cursor_index.unwrap_or(0)..segments.len()).collect(),
-        SortDirection::Desc => {
-            let end = cursor_index.unwrap_or_else(|| segments.len().saturating_sub(1));
-            (0..=end).rev().collect()
-        }
+) -> ThreadStoreResult<Option<HistoryPosition>> {
+    let Some(boundary) = cursor.and_then(|cursor| cursor.boundary) else {
+        return Ok(None);
     };
-    Ok(indexes
-        .into_iter()
-        .map(|index| {
-            let segment_cursor = if Some(index) == cursor_index {
-                cursor
-            } else {
-                None
-            };
-            (index, &segments[index], segment_cursor)
-        })
-        .collect())
+    let leaf = lineage
+        .leaf_mut()
+        .await?
+        .filter(|segment| segment.rollout_id() == boundary.thread_id)
+        .ok_or_else(|| invalid_cursor("observation history was replaced"))?;
+    if boundary.end_ordinal_exclusive < leaf.start_ordinal() {
+        return Err(invalid_cursor("observation boundary outside lineage"));
+    }
+    leaf.end = Some(boundary);
+    Ok(Some(boundary))
 }
 
 /// Current rows serve ordinary reads. Immutable fork prefixes select the last recorded
@@ -524,14 +554,17 @@ fn push_visible_items(
 fn push_segment_range(
     query: &mut QueryBuilder<Sqlite>,
     segment: &RolloutLineageSegment,
+    ordinal_column: HistoryOrdinalColumn,
 ) -> ThreadStoreResult<()> {
+    query.push(" AND ");
+    ordinal_column.push(query);
     query
-        .push(" AND rollout_ordinal >= ")
+        .push(" >= ")
         .push_bind(sqlite_integer(segment.start_ordinal())?);
     if let Some(end_ordinal) = segment.end_ordinal() {
-        query
-            .push(" AND rollout_ordinal < ")
-            .push_bind(sqlite_integer(end_ordinal)?);
+        query.push(" AND ");
+        ordinal_column.push(query);
+        query.push(" < ").push_bind(sqlite_integer(end_ordinal)?);
     }
     Ok(())
 }
@@ -540,6 +573,7 @@ fn push_cursor_clause(
     query: &mut QueryBuilder<Sqlite>,
     direction: SortDirection,
     cursor: Option<&HistoryCursor>,
+    ordinal_column: HistoryOrdinalColumn,
 ) -> ThreadStoreResult<()> {
     if let Some(cursor) = cursor {
         let comparator = match (direction, cursor.include_anchor) {
@@ -548,8 +582,10 @@ fn push_cursor_clause(
             (SortDirection::Desc, true) => "<=",
             (SortDirection::Desc, false) => "<",
         };
+        query.push(" AND ");
+        ordinal_column.push(query);
         query
-            .push(" AND rollout_ordinal ")
+            .push(" ")
             .push(comparator)
             .push(" ")
             .push_bind(sqlite_integer(cursor.rollout_ordinal)?);
@@ -557,16 +593,19 @@ fn push_cursor_clause(
     Ok(())
 }
 
-fn push_order_and_limit(query: &mut QueryBuilder<Sqlite>, direction: SortDirection, limit: i64) {
+fn push_order_and_limit(
+    query: &mut QueryBuilder<Sqlite>,
+    direction: SortDirection,
+    limit: i64,
+    ordinal_column: HistoryOrdinalColumn,
+) {
     let order = match direction {
         SortDirection::Asc => "ASC",
         SortDirection::Desc => "DESC",
     };
-    query
-        .push(" ORDER BY rollout_ordinal ")
-        .push(order)
-        .push(" LIMIT ")
-        .push_bind(limit);
+    query.push(" ORDER BY ");
+    ordinal_column.push(query);
+    query.push(" ").push(order).push(" LIMIT ").push_bind(limit);
 }
 
 fn remaining_limit(page_size: usize, row_count: usize) -> ThreadStoreResult<i64> {

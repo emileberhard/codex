@@ -9,6 +9,67 @@ use sqlx::sqlite::SqliteJournalMode;
 use sqlx::sqlite::SqlitePoolOptions;
 
 #[tokio::test]
+async fn current_schema_opens_while_another_connection_has_writer_reservation() -> anyhow::Result<()>
+{
+    let home = tempfile::TempDir::new()?;
+    let sqlite = SqliteConfig::new_for_testing(home.path().abs());
+    sqlite.is_nfs.set(/*value*/ true)?;
+    let migrator = crate::migrations::runtime_thread_history_migrator();
+    let pool = sqlite
+        .open_thread_history_db(&migrator, /*telemetry_override*/ None)
+        .await?;
+    let transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let reopened = sqlite
+        .open_thread_history_db(&migrator, /*telemetry_override*/ None)
+        .await?;
+    let check: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(&reopened)
+        .await?;
+    assert_eq!(check, "ok");
+    transaction.rollback().await?;
+    reopened.close().await;
+    pool.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_openers_apply_schema_migrations_once() -> anyhow::Result<()> {
+    let home = tempfile::TempDir::new()?;
+    let sqlite = SqliteConfig::new_for_testing(home.path().abs());
+    sqlite.is_nfs.set(/*value*/ true)?;
+    let migrator = crate::migrations::runtime_thread_history_migrator();
+
+    let mut openers = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let sqlite = sqlite.clone();
+        openers.spawn(async move {
+            sqlite
+                .open_thread_history_db(
+                    &crate::migrations::runtime_thread_history_migrator(),
+                    /*telemetry_override*/ None,
+                )
+                .await
+        });
+    }
+    while let Some(result) = openers.join_next().await {
+        let pool = result??;
+        let versions =
+            sqlx::query_scalar::<_, i64>("SELECT version FROM _sqlx_migrations ORDER BY version")
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(
+            versions,
+            migrator
+                .iter()
+                .map(|migration| migration.version)
+                .collect::<Vec<_>>()
+        );
+        pool.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn configured_log_directory_is_initialized_on_use_and_retries_after_failure()
 -> anyhow::Result<()> {
     let sqlite_home = crate::runtime::test_support::unique_temp_dir();
@@ -27,11 +88,18 @@ async fn configured_log_directory_is_initialized_on_use_and_retries_after_failur
     // Opening unrelated state must not require the configured logs directory.
     let pool = sqlite.open_read_write_pool(&sqlite.state_db_path()).await?;
     pool.close().await;
+    let runtime = crate::StateRuntime::init(sqlite.clone(), "openai".to_string()).await?;
+    runtime.get_backfill_state().await?;
     assert!(
-        crate::StateRuntime::init(sqlite.clone(), "openai".to_string())
+        runtime
+            .max_log_id(&crate::LogQuery::default())
             .await
             .is_err()
     );
+    assert!(sqlite.goals_db_path().is_file());
+    assert!(sqlite.memories_db_path().is_file());
+    assert!(sqlite.queue_db_path().is_file());
+    runtime.close().await;
     assert!(!fallback_logs_path.exists());
 
     // A failed initialization must remain retryable without replacing the config.
@@ -204,7 +272,8 @@ async fn open_read_write_pool_initializes_fresh_database_settings() -> anyhow::R
         // Hold connections open so the assertions cover lazy pool connections too.
         let mut connections = Vec::new();
         let mut settings = Vec::new();
-        for _ in 0..5 {
+        let connection_count = usize::try_from(pool.options().get_max_connections())?;
+        for _ in 0..connection_count {
             let mut connection = pool.acquire().await?;
             let current: (String, i64, i64) = sqlx::query_as(
                 "SELECT journal_mode, auto_vacuum, synchronous
@@ -223,7 +292,7 @@ async fn open_read_write_pool_initializes_fresh_database_settings() -> anyhow::R
                     SqliteAutoVacuum::Incremental as i64,
                     if nfs { 3 } else { 1 },
                 );
-                5
+                connection_count
             ]
         );
         drop(connections);
@@ -343,7 +412,8 @@ async fn open_read_write_pool_preserves_delete_under_write_lock() -> anyhow::Res
     // Keep each acquired connection open to test connections that the pool initializes later.
     let mut connections = Vec::new();
     let mut settings = Vec::new();
-    for _ in 0..5 {
+    let connection_count = usize::try_from(pool.options().get_max_connections())?;
+    for _ in 0..connection_count {
         let mut connection = pool.acquire().await?;
         let journal: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(&mut *connection)
@@ -354,7 +424,7 @@ async fn open_read_write_pool_preserves_delete_under_write_lock() -> anyhow::Res
         settings.push((journal, synchronous));
         connections.push(connection);
     }
-    assert_eq!(settings, vec![("delete".to_string(), 3); 5]);
+    assert_eq!(settings, vec![("delete".to_string(), 3); connection_count]);
     drop(connections);
     sqlx::query("ROLLBACK").execute(&mut *lock_holder).await?;
     drop(lock_holder);

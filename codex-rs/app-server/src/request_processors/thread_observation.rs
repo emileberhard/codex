@@ -130,6 +130,7 @@ pub(super) async fn send_subscribe_response(
                     started_at_ms: item.started_at_ms,
                     completed_at_ms: item.completed_at_ms,
                     is_complete: Some(item.is_complete),
+                    output_deferred: false,
                     turn_id: item.turn_id,
                     item: item.item,
                 })

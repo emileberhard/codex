@@ -38,7 +38,24 @@ impl ReasoningReplay {
     }
 
     pub(super) fn before_event(&mut self, event: &ThreadBufferedEvent, chat: &mut ChatWidget) {
-        if self.started.as_ref().is_some_and(|started| {
+        // The store retains only typed reasoning starts. Restore their origin even if a
+        // later handoff has already marked the whole turn as delegated in the new widget.
+        if let ThreadBufferedEvent::Notification(notification) = event
+            && let ServerNotification::ItemStarted(started) = notification.as_ref()
+            && let ThreadItemPayload::Reasoning { id, .. } = &started.item.payload
+        {
+            chat.remember_typed_reasoning_item(started.turn_id.clone(), id);
+        }
+        if Self::owns_event(self.started.as_ref(), event) {
+            self.restore(chat);
+        }
+    }
+
+    pub(super) fn owns_event(
+        started: Option<&ItemStartedNotification>,
+        event: &ThreadBufferedEvent,
+    ) -> bool {
+        started.is_some_and(|started| {
             matches!(event, ThreadBufferedEvent::Notification(notification) if match notification.as_ref() {
                 ServerNotification::ItemStarted(item) => {
                     item.turn_id == started.turn_id && item.item.id() == started.item.id()
@@ -54,9 +71,7 @@ impl ReasoningReplay {
                 }
                 _ => false,
             })
-        }) {
-            self.restore(chat);
-        }
+        })
     }
 
     pub(super) fn restore(&mut self, chat: &mut ChatWidget) {

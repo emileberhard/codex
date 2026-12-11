@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use codex_mcp::McpServerKey;
 use pretty_assertions::assert_eq;
 use rmcp::model::BooleanSchema;
 use rmcp::model::ElicitationSchema;
@@ -32,7 +33,9 @@ fn guardian_meta(tool_params: Option<Value>) -> Option<RequestMetaObject> {
 fn form_request(meta: Option<RequestMetaObject>) -> ElicitationReviewRequest {
     ElicitationReviewRequest {
         server_name: "browser-use".to_string(),
+        server_key: McpServerKey::unscoped("browser-use"),
         request_id: rmcp::model::NumberOrString::Number(7),
+        traceparent: None,
         elicitation: Elicitation::Mcp(rmcp::model::ElicitRequestParams::FormElicitationParams {
             meta,
             message: "Allow origin?".to_string(),
@@ -69,6 +72,7 @@ fn guardian_elicitation_review_request_builds_mcp_tool_call(
                 tool_title: Some("Access browser origin".to_owned()),
                 tool_description: None,
                 annotations: None,
+                prompt_permissions: None,
             }),
         }
     );
@@ -109,7 +113,9 @@ fn guardian_elicitation_review_request_requires_opt_in() {
 fn guardian_elicitation_review_request_declines_unsupported_opt_in_shapes() {
     let url_request = ElicitationReviewRequest {
         server_name: "browser-use".to_string(),
+        server_key: McpServerKey::unscoped("browser-use"),
         request_id: rmcp::model::NumberOrString::Number(8),
+        traceparent: None,
         elicitation: Elicitation::Mcp(rmcp::model::ElicitRequestParams::UrlElicitationParams {
             meta: guardian_meta(Some(json!({}))),
             message: "Open URL".to_string(),
@@ -124,7 +130,9 @@ fn guardian_elicitation_review_request_declines_unsupported_opt_in_shapes() {
 
     let non_empty_schema_request = ElicitationReviewRequest {
         server_name: "browser-use".to_string(),
+        server_key: McpServerKey::unscoped("browser-use"),
         request_id: rmcp::model::NumberOrString::Number(9),
+        traceparent: None,
         elicitation: Elicitation::Mcp(rmcp::model::ElicitRequestParams::FormElicitationParams {
             meta: guardian_meta(Some(json!({}))),
             message: "Allow origin?".to_string(),

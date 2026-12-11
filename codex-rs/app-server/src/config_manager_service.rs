@@ -24,7 +24,10 @@ use codex_config::config_toml::ConfigToml;
 use codex_config::is_structured_feature_path;
 use codex_config::merge_toml_values;
 use codex_config::shell_environment_filter_entry;
+use codex_config::structured_feature_toggle_field;
 use codex_config::validate_shell_environment_policy_filter_config;
+use codex_connectors::apps_config_from_layer_stack;
+use codex_connectors::apps_config_origins_from_layer_stack;
 use codex_core::config::deserialize_config_toml_with_base;
 use codex_core::config::edit::ConfigEdit;
 use codex_core::config::edit::ConfigEditsBuilder;
@@ -38,6 +41,7 @@ use codex_protocol::protocol::AskForApproval;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde_json::Value as JsonValue;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use thiserror::Error;
@@ -47,8 +51,12 @@ use toml_edit::Item as TomlItem;
 
 #[path = "config_manager_service_credential_edits.rs"]
 mod credential_edits;
+#[path = "config_manager_service_model_providers.rs"]
+mod model_providers;
 #[path = "config_manager_service_provider_setup.rs"]
 mod provider_setup;
+#[path = "config_manager_service_provider_write.rs"]
+mod provider_write;
 
 use credential_edits::CredentialProviderEdits;
 
@@ -131,24 +139,28 @@ impl ConfigManager {
         &self,
         params: ConfigReadParams,
     ) -> Result<ConfigReadResponse, ConfigManagerError> {
-        let layers = match params.cwd.as_deref() {
-            Some(cwd) => {
-                let cwd = AbsolutePathBuf::try_from(PathBuf::from(cwd)).map_err(|err| {
+        let cwd = params
+            .cwd
+            .map(|cwd| {
+                AbsolutePathBuf::try_from(PathBuf::from(cwd)).map_err(|err| {
                     ConfigManagerError::io("failed to resolve config cwd to an absolute path", err)
-                })?;
-                self.load_config_layers(Some(cwd)).await.map_err(|err| {
-                    ConfigManagerError::io("failed to read configuration layers", err)
-                })?
-            }
-            None => self.load_thread_agnostic_config().await.map_err(|err| {
-                ConfigManagerError::io("failed to read configuration layers", err)
-            })?,
-        };
+                })
+            })
+            .transpose()?;
+        let layers = self
+            .load_config_layers(cwd)
+            .await
+            .map_err(|err| ConfigManagerError::io("failed to read configuration layers", err))?;
+        Self::config_read_response(&layers, params.include_layers)
+    }
 
-        let effective = layers.effective_config();
-        let mut effective_config_toml: ConfigToml = effective
-            .try_into()
+    pub(super) fn config_read_response(
+        layers: &ConfigLayerStack,
+        include_layers: bool,
+    ) -> Result<ConfigReadResponse, ConfigManagerError> {
+        let mut effective_config_toml = ConfigToml::try_from(layers.effective_config())
             .map_err(|err| ConfigManagerError::toml("invalid configuration", err))?;
+        effective_config_toml.apps = apps_config_from_layer_stack(layers);
         layers
             .requirements_toml()
             .apply_exact_to_config(&mut effective_config_toml);
@@ -165,6 +177,8 @@ impl ConfigManager {
                 .exact_requirement_for_config_path(segments)
                 .is_none()
         });
+        origins.retain(|path, _| !path.starts_with("apps."));
+        origins.extend(apps_config_origins_from_layer_stack(layers));
         origins.retain(|_, metadata| {
             !matches!(&metadata.name, ConfigLayerSource::PackagedDefaults { .. })
         });
@@ -175,7 +189,7 @@ impl ConfigManager {
                 .into_iter()
                 .map(|(path, metadata)| (path, config_layer_metadata_to_api(metadata)))
                 .collect(),
-            layers: params.include_layers.then(|| {
+            layers: include_layers.then(|| {
                 layers
                     .all_layers_high_to_low()
                     .filter(|layer| {
@@ -231,6 +245,7 @@ impl ConfigManager {
         provider_id: &'a str,
         settings: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
     ) -> Result<(PreparedProviderWrite, ModelProviderInfo), ConfigManagerError> {
+        check_provider_selection(layers, provider_id)?;
         let selection = match layers.required_model_provider() {
             Some(required) if required == provider_id => None,
             Some(required) => {
@@ -336,13 +351,25 @@ impl ConfigManager {
             ));
         }
 
+        self.persist_user_edits(&layers, &user_layer, provided_path, edits)
+            .await
+    }
+
+    async fn persist_user_edits(
+        &self,
+        layers: &ConfigLayerStack,
+        user_layer: &ConfigLayerEntry,
+        provided_path: AbsolutePathBuf,
+        edits: Vec<(String, JsonValue, MergeStrategy)>,
+    ) -> Result<ConfigWriteResponse, ConfigManagerError> {
         let mut user_config = user_layer.config.clone();
         let mut credential_provider_edits = CredentialProviderEdits::new(&user_config);
+        let mut written_features = BTreeSet::new();
         let mut parsed_segments = Vec::new();
         let mut config_edits = Vec::new();
 
         for (key_path, value, strategy) in edits.into_iter() {
-            let mut segments = writable_key_path(&layers, &key_path)?;
+            let mut segments = writable_key_path(layers, &key_path)?;
             if (value.is_null() || matches!(strategy, MergeStrategy::Upsert))
                 && let Some(pattern) = shell_environment_filter_entry(&user_config, &segments)
                     .map(|(pattern, _)| pattern.clone())
@@ -351,6 +378,11 @@ impl ConfigManager {
             }
             if !value.is_null() {
                 match segments.as_slice() {
+                    [segment] if segment == "model_provider" => {
+                        if let Some(id) = value.as_str() {
+                            check_provider_selection(layers, id)?;
+                        }
+                    }
                     [segment] if segment == "profile" => {
                         return Err(ConfigManagerError::write(
                             ConfigWriteErrorCode::ConfigValidationError,
@@ -402,15 +434,27 @@ impl ConfigManager {
                     })?;
             }
 
-            let structured_feature_toggle = preserves_network_proxy_settings
-                || is_structured_feature_path(&segments)
-                    && parsed_value.as_ref().is_some_and(|value| {
-                        value.is_bool()
-                            || matches!(strategy, MergeStrategy::Upsert)
-                                && value.as_table().is_some_and(|table| {
-                                    table.len() == 1 && table.contains_key("enabled")
-                                })
-                    });
+            let toggle_field = structured_feature_toggle_field(&segments).filter(|&field| {
+                parsed_value.as_ref().is_some_and(|value| {
+                    value.is_bool()
+                        || matches!(strategy, MergeStrategy::Upsert)
+                            && value
+                                .as_table()
+                                .is_some_and(|table| table.len() == 1 && table.contains_key(field))
+                })
+            });
+
+            match segments.as_slice() {
+                [root, feature, ..] if root == "features" => {
+                    written_features.insert(feature.clone());
+                }
+                [root] if root == "features" => {
+                    if let Some(table) = parsed_value.as_ref().and_then(TomlValue::as_table) {
+                        written_features.extend(table.keys().cloned());
+                    }
+                }
+                _ => {}
+            }
 
             if let Some(edit) = credential_provider_edits.apply(
                 &mut user_config,
@@ -421,8 +465,8 @@ impl ConfigManager {
                 config_edits.push(edit);
             }
 
-            if structured_feature_toggle {
-                segments.push("enabled".to_string());
+            if let Some(field) = toggle_field {
+                segments.push(field.to_string());
             }
             parsed_segments.push(segments);
         }
@@ -466,25 +510,46 @@ impl ConfigManager {
                 format!("Invalid configuration: {err}"),
             )
         })?;
-        let user_config_toml =
-            deserialize_config_toml_with_base(user_config.clone(), self.codex_home()).map_err(
-                |err| {
-                    ConfigManagerError::write(
-                        ConfigWriteErrorCode::ConfigValidationError,
-                        format!("Invalid configuration: {err}"),
-                    )
-                },
-            )?;
-        validate_feature_requirements_for_config_toml(
-            &user_config_toml,
-            layers.requirements().feature_requirements.as_ref(),
-        )
-        .map_err(|err| {
-            ConfigManagerError::write(
-                ConfigWriteErrorCode::ConfigValidationError,
-                format!("Invalid configuration: {err}"),
+        let parse_config = |value| {
+            deserialize_config_toml_with_base(value, self.codex_home()).map_err(|err| {
+                ConfigManagerError::write(
+                    ConfigWriteErrorCode::ConfigValidationError,
+                    format!("Invalid configuration: {err}"),
+                )
+            })
+        };
+        let candidate = parse_config(user_config.clone())?;
+        if let Some(requirements) = layers.requirements().feature_requirements.as_ref() {
+            // A table upsert can leave sibling features from an older config. Validate
+            // the final values of the supplied features, even for explicit no-op edits.
+            let mut explicit = toml::Table::new();
+            if let Some(features) = user_config.get("features").and_then(TomlValue::as_table) {
+                let written = written_features
+                    .into_iter()
+                    .filter_map(|key| features.get(&key).map(|value| (key, value.clone())))
+                    .collect();
+                explicit.insert("features".into(), TomlValue::Table(written));
+            }
+            // Core knows which top-level booleans are feature toggles.
+            for path in &parsed_segments {
+                let key = &path[0];
+                if let Some(value @ TomlValue::Boolean(_)) = user_config.get(key) {
+                    explicit.insert(key.clone(), value.clone());
+                }
+            }
+            let explicit = parse_config(TomlValue::Table(explicit))?;
+            validate_feature_requirements_for_config_toml(
+                &candidate,
+                &explicit,
+                Some(requirements),
             )
-        })?;
+            .map_err(|err| {
+                ConfigManagerError::write(
+                    ConfigWriteErrorCode::ConfigValidationError,
+                    format!("Invalid configuration: {err}"),
+                )
+            })?;
+        }
         let updated_layers = layers
             .with_user_config(&provided_path, user_config.clone())
             .map_err(|err| {
@@ -860,8 +925,20 @@ fn toml_value_to_value(value: &TomlValue) -> anyhow::Result<toml_edit::Value> {
     }
 }
 
+fn check_provider_selection(layers: &ConfigLayerStack, id: &str) -> Result<(), ConfigManagerError> {
+    layers
+        .requirements_toml()
+        .check_model_provider(id)
+        .map_err(|err| {
+            ConfigManagerError::write(
+                ConfigWriteErrorCode::ConfigRequirementReadonly,
+                err.to_string(),
+            )
+        })
+}
+
 fn validate_config(value: &TomlValue) -> anyhow::Result<()> {
-    let config: ConfigToml = value.clone().try_into()?;
+    let config = ConfigToml::try_from(value.clone())?;
     if config.approval_policy == Some(AskForApproval::UnlessTrusted) {
         anyhow::bail!(
             "approval_policy = \"untrusted\" is no longer supported; remove this setting"
@@ -898,10 +975,7 @@ fn value_at_semantic_path<'a>(root: &'a TomlValue, segments: &[String]) -> Optio
         .or_else(|| value_at_path(root, segments))
         .or_else(|| {
             let (field, parents) = segments.split_last()?;
-            if field != "enabled" {
-                return None;
-            }
-            if structured_feature_depth(parents) != Some(parents.len()) {
+            if structured_feature_toggle_field(parents) != Some(field.as_str()) {
                 return None;
             }
             let feature = value_at_path(root, parents)?;

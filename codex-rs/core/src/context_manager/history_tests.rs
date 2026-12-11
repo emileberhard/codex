@@ -15,6 +15,7 @@ use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::AgentPath;
 use codex_protocol::ResponseItemId;
+use codex_protocol::models::AudioReference;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ConfigurationReasoning;
 use codex_protocol::models::ContentItem;
@@ -40,9 +41,9 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::ENVIRONMENTS_INSTRUCTIONS_OPEN_TAG;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::PLUGINS_INSTRUCTIONS_OPEN_TAG;
-use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::TurnContextItem;
 use codex_protocol_test_support::ContentItemTestExt;
+use codex_thread_context_ids_test_support::thread_context_ids;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::truncate_text;
@@ -60,6 +61,137 @@ const EXEC_FORMAT_MAX_BYTES: usize = 10_000;
 const EXEC_FORMAT_MAX_TOKENS: usize = 2_500;
 const TEST_WAV_SAMPLE_RATE: u32 = 8_000;
 
+#[test]
+fn sampling_checkpoint_excludes_input_appended_during_request() {
+    let mut history = create_history_with_items(vec![user_msg("included in the request")]);
+    let request_sequence = history.input_sequence();
+    history.record_items(
+        [&user_msg("arrived while sampling")],
+        TruncationPolicy::Tokens(10_000),
+    );
+    history.record_annotated_items(
+        &mut [ResponseItemEnvelope {
+            item: assistant_msg("response to the earlier request"),
+            metadata: Some(CodexHarnessMetadata {
+                sampled_through_sequence: Some(request_sequence),
+                ..Default::default()
+            }),
+        }],
+        TruncationPolicy::Tokens(10_000),
+    );
+    assert_eq!(
+        crate::context_manager::sampled_through(history.annotated_items()),
+        request_sequence,
+    );
+}
+
+#[test]
+fn standalone_tool_audio_transcripts_preserve_the_tool_namespace() {
+    let recordings = [
+        (Some("video"), "Speech from the video."),
+        (Some("meeting"), "Speech from the meeting."),
+        (None, "Speech from the recording."),
+    ];
+    let mut items = recordings.map(|(namespace, transcript)| ResponseItemEnvelope {
+        item: from_value(json!({
+            "type": "function_call_output",
+            "name": "recording",
+            "namespace": namespace,
+            "output": [
+                {"type": "input_audio", "audio_url": "data:audio/wav;base64,AA=="},
+                {"type": "input_audio", "file_id": "recording-file"}
+            ],
+        }))
+        .unwrap(),
+        metadata: Some(CodexHarnessMetadata {
+            file_audio_transcripts: [("recording-file".to_owned(), Arc::from(transcript))].into(),
+            inline_audio_transcripts: vec![None],
+            tool_audio_budget_applied: true,
+            ..Default::default()
+        }),
+    });
+    let mut history = ContextManager::default();
+    history.record_annotated_items(&mut items, TruncationPolicy::Tokens(50));
+
+    let snapshot = history.conversation_history_snapshot();
+    let tool_audio: Vec<_> = snapshot
+        .items_with_metadata()
+        .flat_map(|(item, metadata)| snapshot.audio_transcripts_for(item, metadata))
+        .map(|entry| match entry {
+            AudioTranscript::StandaloneToolOutput {
+                namespace,
+                tool_name,
+                text,
+            } => (namespace, tool_name, text),
+            _ => panic!("expected a standalone tool transcript"),
+        })
+        .collect();
+    assert_eq!(
+        tool_audio,
+        recordings.map(|(namespace, transcript)| (namespace, "recording", Some(transcript)))
+    );
+}
+
+#[test]
+fn tool_audio_evidence_deduplicates_files_and_reports_one_budget_omission() {
+    let item = from_value(json!({
+        "type": "function_call_output",
+        "call_id": "recordings",
+        "output": [
+            {"type": "input_audio", "file_id": "first"},
+            {"type": "input_audio", "file_id": "first"},
+            {"type": "input_audio", "audio_url": "data:audio/wav;base64,AA=="},
+            {"type": "input_audio", "file_id": "omitted"},
+            {"type": "input_audio", "file_id": "omitted"},
+            {"type": "input_audio", "file_id": "also-omitted"},
+            {"type": "input_audio", "audio_url": "data:audio/wav;base64,AQ=="},
+            {"type": "input_audio", "file_id": "silent"},
+        ],
+    }))
+    .unwrap();
+    let metadata = CodexHarnessMetadata {
+        file_audio_transcripts: [
+            (
+                "first".to_owned(),
+                Arc::from("Speech from the first recording."),
+            ),
+            ("silent".to_owned(), Arc::from("")),
+        ]
+        .into(),
+        omitted_tool_audio_transcripts: ["omitted".to_owned(), "also-omitted".to_owned()].into(),
+        inline_audio_transcripts: vec![Some("Inline speech.".into()), None],
+        tool_audio_budget_applied: true,
+        ..Default::default()
+    };
+    let mut history = ContextManager::default();
+    history.record_annotated_items(
+        &mut [ResponseItemEnvelope {
+            item,
+            metadata: Some(metadata),
+        }],
+        TruncationPolicy::Tokens(50),
+    );
+
+    let snapshot = history.conversation_history_snapshot();
+    let tool_audio: Vec<_> = snapshot
+        .items_with_metadata()
+        .flat_map(|(item, metadata)| snapshot.audio_transcripts_for(item, metadata))
+        .map(|entry| match entry {
+            AudioTranscript::ToolOutput { call_id, text } => (call_id, text),
+            _ => panic!("expected call-attributed evidence"),
+        })
+        .collect();
+    assert_eq!(
+        tool_audio,
+        [
+            ("recordings", Some("Speech from the first recording.")),
+            ("recordings", Some("Inline speech.")),
+            ("recordings", None),
+            ("recordings", Some("")),
+        ]
+    );
+}
+
 fn unknown_content_metadata() -> InternalChatMessageMetadataPassthrough {
     InternalChatMessageMetadataPassthrough {
         content_item_kinds: Some(vec![ContentItemKind("unknown".to_string())]),
@@ -68,27 +200,33 @@ fn unknown_content_metadata() -> InternalChatMessageMetadataPassthrough {
 }
 
 fn pcm_wav_data_url(sample_count: u32) -> (String, usize) {
-    let padding = sample_count % 2;
+    let bytes = pcm_wav_bytes(sample_count, /*bytes_per_sample*/ 1);
+    let payload = BASE64_STANDARD.encode(bytes);
+    let payload_len = payload.len();
+    (format!("data:audio/wav;base64,{payload}"), payload_len)
+}
+
+fn pcm_wav_bytes(sample_count: u32, bytes_per_sample: u16) -> Vec<u8> {
+    let data_len = sample_count * u32::from(bytes_per_sample);
+    let padding = data_len % 2;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + sample_count + padding).to_le_bytes());
+    bytes.extend_from_slice(&(36 + data_len + padding).to_le_bytes());
     bytes.extend_from_slice(b"WAVEfmt ");
     bytes.extend_from_slice(&16u32.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&TEST_WAV_SAMPLE_RATE.to_le_bytes());
-    bytes.extend_from_slice(&TEST_WAV_SAMPLE_RATE.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&8u16.to_le_bytes());
+    bytes.extend_from_slice(&(TEST_WAV_SAMPLE_RATE * u32::from(bytes_per_sample)).to_le_bytes());
+    bytes.extend_from_slice(&bytes_per_sample.to_le_bytes());
+    bytes.extend_from_slice(&(8 * bytes_per_sample).to_le_bytes());
     bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&sample_count.to_le_bytes());
+    bytes.extend_from_slice(&data_len.to_le_bytes());
     bytes.resize(
-        bytes.len() + sample_count as usize + padding as usize,
+        bytes.len() + data_len as usize + padding as usize,
         /*value*/ 0,
     );
-    let payload = BASE64_STANDARD.encode(bytes);
-    let payload_len = payload.len();
-    (format!("data:audio/wav;base64,{payload}"), payload_len)
+    bytes
 }
 
 fn assistant_msg(text: &str) -> ResponseItem {
@@ -132,13 +270,17 @@ fn inter_agent_assistant_msg(text: &str) -> ResponseItem {
 
 fn root_history() -> ContextManager {
     ContextManager::for_session(
-        &SessionSource::Cli,
+        /*root_capabilities_restricted*/ false,
         &ManagedFeatures::from(codex_features::Features::with_defaults()),
+        /*reuse_parent_compaction*/ true,
+        codex_guardian_context::ContextBudgeting::Fixed,
+        thread_context_ids(),
+        /*retention*/ None,
     )
 }
 
 fn create_history_with_items(items: Vec<ResponseItem>) -> ContextManager {
-    let mut h = ContextManager::new();
+    let mut h = ContextManager::default();
     // Use a generous but fixed token budget; tests only rely on truncation
     // behavior, not on a specific model's token limit.
     h.record_items(items.iter(), TruncationPolicy::Tokens(10_000));
@@ -147,6 +289,21 @@ fn create_history_with_items(items: Vec<ResponseItem>) -> ContextManager {
 
 fn raw_items(history: &ContextManager) -> Vec<ResponseItem> {
     history.raw_items().cloned().collect()
+}
+
+fn estimate_response_item_model_visible_bytes(item: &ResponseItem) -> i64 {
+    super::estimate_response_item_model_visible_bytes(item, &FileAudioDurations::default())
+}
+
+impl ContextManager {
+    fn update_world_state(
+        &mut self,
+        world_state: &WorldState,
+    ) -> (Vec<WorldStateUpdate>, Option<WorldStateItem>) {
+        let (snapshot, updates, item) = self.render_step_world_state(world_state);
+        self.set_world_state_baseline(snapshot);
+        (updates, item)
+    }
 }
 
 #[test]
@@ -162,6 +319,7 @@ fn delivered_assistant_context_invalidates_reviews_without_changing_authorizatio
     let before_delivery = history.conversation_history_snapshot();
     let authorization = before_delivery.user_message_revision();
     let event = RetainedContextEvent::DeliveredAssistantMessage {
+        retained_source: None,
         message: codex_history::RetainedUserMessage {
             origin: codex_history::UserInputOrigin::User,
             turn_id: "turn".to_owned(),
@@ -180,7 +338,7 @@ fn delivered_assistant_context_invalidates_reviews_without_changing_authorizatio
     );
     assert!(!history.record_retained_context(&event));
     assert_eq!(revisions(&history), (delivered_revision, authorization));
-    let mut resumed = ContextManager::new();
+    let mut resumed = ContextManager::default();
     resumed.restore_retained_context(Some(history.retained_context()));
     assert_ne!(revisions(&resumed).0, delivered_revision);
 
@@ -536,6 +694,87 @@ fn conversation_history_snapshot_excludes_contextual_user_messages() {
     );
 }
 
+#[test_case(true; "include_on_resume")]
+#[test_case(false; "exclude_on_resume")]
+fn guardian_checkpoint_applies_additional_context_policy_after_resume(include: bool) {
+    let mut features = ManagedFeatures::from(codex_features::Features::with_defaults());
+    features
+        .disable(Feature::GuardianReuseParentCompaction)
+        .unwrap();
+    features
+        .set_enabled(Feature::GuardianIncludeAdditionalContext, !include)
+        .unwrap();
+    let mut history = ContextManager::for_session(
+        /*root_capabilities_restricted*/ false,
+        &features,
+        features.enabled(Feature::GuardianReuseParentCompaction),
+        codex_guardian_context::ContextBudgeting::Fixed,
+        thread_context_ids(),
+        /*retention*/ None,
+    );
+    let output = |value: &str| ResponseItem::FunctionCallOutput {
+        id: None,
+        call_id: None,
+        name: Some("browser_info".to_owned()),
+        namespace: Some("agent".to_owned()),
+        output: FunctionCallOutputPayload::from_text(value.to_owned()),
+        internal_chat_message_metadata_passthrough: None,
+    };
+    let additional_context = output("captured page");
+    let ordinary_output = output("ordinary result");
+    history.record_annotated_items(
+        &mut [
+            ResponseItemEnvelope {
+                item: additional_context.clone(),
+                metadata: Some(CodexHarnessMetadata {
+                    additional_context_tool_output: true,
+                    ..Default::default()
+                }),
+            },
+            ResponseItemEnvelope::new(ordinary_output.clone()),
+        ],
+        TruncationPolicy::Tokens(10_000),
+    );
+    let compacted = vec![ResponseItemEnvelope::new(ordinary_output.clone())];
+    history.replace_compacted(compacted.clone(), /*reviewer_compaction_hash*/ None);
+    let checkpoint: GuardianHistoryCheckpoint = serde_json::from_str(
+        &serde_json::to_string(&history.guardian_history_checkpoint().unwrap()).unwrap(),
+    )
+    .unwrap();
+
+    features
+        .set_enabled(Feature::GuardianIncludeAdditionalContext, include)
+        .unwrap();
+    let mut resumed = ContextManager::for_session(
+        /*root_capabilities_restricted*/ false,
+        &features,
+        features.enabled(Feature::GuardianReuseParentCompaction),
+        codex_guardian_context::ContextBudgeting::Fixed,
+        thread_context_ids(),
+        /*retention*/ None,
+    );
+    resumed.replace_annotated(compacted);
+    resumed.restore_review_context(
+        /*retained_context*/ None,
+        Some(&checkpoint),
+        /*reviewer_compaction_hash*/ None,
+    );
+    let snapshot = resumed.conversation_history_snapshot();
+    assert_eq!(
+        snapshot.items().cloned().collect::<Vec<_>>(),
+        vec![ordinary_output.clone()]
+    );
+    let expected = if include {
+        vec![additional_context, ordinary_output]
+    } else {
+        vec![ordinary_output]
+    };
+    assert_eq!(
+        snapshot.review_items().cloned().collect::<Vec<_>>(),
+        expected
+    );
+}
+
 struct TestWorldStateSection;
 
 impl WorldStateSection for TestWorldStateSection {
@@ -576,7 +815,7 @@ fn world_state_baseline_deduplicates_until_history_is_replaced() {
         state.add_section(TestWorldStateSection);
         state
     };
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
 
     let (initial_fragments, initial_item) = history.update_world_state(&world_state());
     assert_eq!(1, initial_fragments.len());
@@ -612,7 +851,7 @@ fn world_state_transitions_persist_changed_state_and_skip_unchanged_state() {
         }));
         state
     };
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
     let (_, full) = history.update_world_state(&world_state("before"));
     let full = full.expect("full checkpoint");
     assert!(full.full);
@@ -653,6 +892,7 @@ fn world_state_reconciles_matching_legacy_history_once() {
             .into_iter()
             .map(|update| match update.content {
                 WorldStateUpdateContent::Fragment(fragment) => fragment.body().expect_text(),
+                WorldStateUpdateContent::Environment(_) => panic!("unexpected environment"),
                 WorldStateUpdateContent::Item(item) =>
                     panic!("expected a text fragment, got {item:?}"),
             })
@@ -733,6 +973,7 @@ fn reference_context_item() -> TurnContextItem {
     TurnContextItem {
         turn_id: Some("reference-turn".to_string()),
         root_turn_id: None,
+        direct_only_tool_namespaces: None,
         disabled_plugin_ids: None,
         cwd: AbsolutePathBuf::try_from(
             std::env::current_dir()
@@ -742,10 +983,8 @@ fn reference_context_item() -> TurnContextItem {
         .expect("absolute reference cwd"),
         approval_policy: AskForApproval::OnRequest,
         approvals_reviewer: None,
-        sandbox_policy: SandboxPolicy::new_read_only_policy(),
-        permission_profile: None,
+        permission_profile: codex_protocol::models::PermissionProfile::read_only(),
         active_permission_profile: None,
-        file_system_sandbox_policy: None,
         model: "gpt-test".to_string(),
         comp_hash: None,
         collaboration_mode: None,
@@ -832,7 +1071,7 @@ fn filters_non_api_messages() {
 
 #[test]
 fn retains_only_harness_authored_configuration_updates() {
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
     let update = ResponseItem::ConfigurationUpdate {
         reasoning: ConfigurationReasoning {
             effort: ReasoningEffort::High,
@@ -841,6 +1080,8 @@ fn retains_only_harness_authored_configuration_updates() {
     let trusted = ResponseItemEnvelope {
         item: update.clone(),
         metadata: Some(CodexHarnessMetadata {
+            history_sequence: Some(4),
+            sampled_through_sequence: Some(0),
             harness_authored_configuration: true,
             ..Default::default()
         }),
@@ -883,7 +1124,7 @@ fn retains_only_harness_authored_configuration_updates() {
 
 #[test]
 fn drop_last_n_user_turns_removes_post_input_configuration_update_with_its_turn() {
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
     let updates =
         [ReasoningEffort::Low, ReasoningEffort::High].map(|effort| ResponseItemEnvelope {
             item: ResponseItem::ConfigurationUpdate {
@@ -906,6 +1147,7 @@ fn drop_last_n_user_turns_removes_post_input_configuration_update_with_its_turn(
         ResponseItemEnvelope::new(assistant_msg("removed answer")),
     ]);
     history.record_annotated_items(&mut items, TruncationPolicy::Tokens(10_000));
+    let surviving = &items[..surviving.len()];
 
     history.drop_last_n_user_turns(/*num_turns*/ 1);
 
@@ -924,13 +1166,19 @@ fn non_last_reasoning_tokens_return_zero_when_no_user_messages() {
 
 #[test]
 fn non_last_reasoning_tokens_ignore_entries_after_last_user() {
-    let history = create_history_with_items(vec![
+    let mut history = create_history_with_items(vec![
         reasoning_with_encrypted_content(/*len*/ 900),
         user_msg("first"),
         reasoning_with_encrypted_content(/*len*/ 1_000),
         user_msg("second"),
         reasoning_with_encrypted_content(/*len*/ 2_000),
     ]);
+    history.update_token_info(
+        &TokenUsage::default(),
+        /*model_context_window*/ None,
+        /*includes_reasoning*/ false,
+        /*input_item_count*/ 0,
+    );
     // first: (900 * 0.75 - 650) / 4 = 6.25 tokens
     // second: (1000 * 0.75 - 650) / 4 = 25 tokens
     // first + second = 62.5
@@ -944,7 +1192,8 @@ fn total_token_usage_respects_saved_reasoning_accounting(
     includes_reasoning: Option<bool>,
     expected: i64,
 ) {
-    let mut history = create_history_with_items(vec![
+    let mut history = ContextManager::default();
+    history.replace(vec![
         reasoning_with_encrypted_content(/*len*/ 1_000),
         user_msg("second"),
         assistant_msg("counted reply"),
@@ -965,19 +1214,28 @@ fn total_token_usage_respects_saved_reasoning_accounting(
 }
 
 #[test]
-fn items_after_last_model_generated_tokens_include_user_and_tool_output() {
-    let history = create_history_with_items(vec![
-        assistant_msg("already counted by API"),
-        user_msg("new user message"),
-        custom_tool_call_output("call-tail", "new tool output"),
-    ]);
+fn items_since_last_usage_include_user_and_tool_output() {
+    let mut history = create_history_with_items(vec![assistant_msg("already counted by API")]);
+    history.update_token_info(
+        &TokenUsage::default(),
+        /*model_context_window*/ None,
+        /*includes_reasoning*/ true,
+        /*input_item_count*/ 0,
+    );
+    history.record_items(
+        [
+            &user_msg("new user message"),
+            &custom_tool_call_output("call-tail", "new tool output"),
+        ],
+        TruncationPolicy::Tokens(10_000),
+    );
     let expected_tokens = estimate_item_token_count(&user_msg("new user message")).saturating_add(
         estimate_item_token_count(&custom_tool_call_output("call-tail", "new tool output")),
     );
 
     assert_eq!(
         history
-            .items_after_last_model_generated_item()
+            .items_since_last_usage()
             .map(estimate_item_token_count)
             .fold(0i64, i64::saturating_add),
         expected_tokens
@@ -985,15 +1243,15 @@ fn items_after_last_model_generated_tokens_include_user_and_tool_output() {
 }
 
 #[test]
-fn items_after_last_model_generated_tokens_are_zero_without_model_generated_items() {
+fn items_since_last_usage_include_initial_input() {
     let history = create_history_with_items(vec![user_msg("no model output yet")]);
 
     assert_eq!(
         history
-            .items_after_last_model_generated_item()
+            .items_since_last_usage()
             .map(estimate_item_token_count)
             .fold(0i64, i64::saturating_add),
-        0
+        estimate_item_token_count(&user_msg("no model output yet"))
     );
 }
 
@@ -1047,9 +1305,13 @@ fn cloned_history_shares_items_until_mutated() {
 fn annotated_history_apis_preserve_envelopes() {
     let first_envelope = ResponseItemEnvelope {
         item: assistant_msg("first"),
-        metadata: Some(CodexHarnessMetadata::default()),
+        metadata: Some(CodexHarnessMetadata {
+            history_sequence: Some(7),
+            sampled_through_sequence: Some(4),
+            ..Default::default()
+        }),
     };
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
 
     history.replace_annotated(vec![first_envelope.clone()]);
 
@@ -1090,7 +1352,7 @@ fn record_annotated_items_preserves_metadata_while_processing_item(
             ..Default::default()
         }),
     };
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
 
     history.record_annotated_items(
         std::slice::from_mut(&mut envelope),
@@ -1115,6 +1377,46 @@ fn record_annotated_items_preserves_metadata_while_processing_item(
     );
 }
 
+#[test]
+fn realtime_input_stages_provenance_without_copying_model_history() {
+    let mut history = create_history_with_items(vec![user_msg("earlier input")]);
+    let original_items = Arc::clone(&history.items);
+    let original_retained = history.retained_context().clone();
+    let mut envelope = ResponseItemEnvelope::new(ResponseItem::Message {
+        status: None,
+        encrypted_content: None,
+        id: Some(ResponseItemId::with_suffix("msg", "realtime")),
+        role: "user".to_owned(),
+        content: vec![ContentItem::InputText {
+            text: "use the smaller logo".to_owned(),
+        }],
+        phase: None,
+        internal_chat_message_metadata_passthrough: Some(InternalChatMessageMetadataPassthrough {
+            turn_id: Some("realtime-turn".to_owned()),
+            content_item_kinds: Some(vec![ContentItemKind("user.text".to_owned())]),
+            ..Default::default()
+        }),
+    });
+    history.prepare_item_sampling(&mut envelope);
+    let staged = history.stage_realtime_input(&mut envelope);
+    assert!(Arc::ptr_eq(&history.items, &original_items));
+    assert_eq!(history.retained_context(), &original_retained);
+    assert!(
+        envelope
+            .metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.retained_source.is_some())
+    );
+
+    // A failed seal can retry the exact cached envelope, including its source revision.
+    drop(staged);
+    let cached = envelope.clone();
+    let staged = history.stage_realtime_input(&mut envelope);
+    assert_eq!(envelope, cached);
+    history.record_sealed_realtime_input(&envelope, staged, TruncationPolicy::Tokens(10_000));
+    assert_eq!(history.annotated_items().last(), Some(&cached));
+}
+
 #[tokio::test]
 async fn for_prompt_annotated_preserves_metadata_while_normalizing_item() {
     let envelope = ResponseItemEnvelope {
@@ -1137,9 +1439,13 @@ async fn for_prompt_annotated_preserves_metadata_while_normalizing_item() {
             phase: None,
             internal_chat_message_metadata_passthrough: None,
         },
-        metadata: Some(CodexHarnessMetadata::default()),
+        metadata: Some(CodexHarnessMetadata {
+            history_sequence: Some(7),
+            sampled_through_sequence: Some(4),
+            ..Default::default()
+        }),
     };
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
     history.replace_annotated(vec![envelope.clone()]);
 
     let normalized = history
@@ -1178,8 +1484,9 @@ fn legacy_inter_agent_assistant_messages_are_not_turn_boundaries() {
     assert!(!is_user_turn_boundary(&item));
 }
 
-#[test]
-fn total_token_usage_includes_all_items_after_last_model_generated_item() {
+#[test_case(false; "exclusive count")]
+#[test_case(true; "inclusive count")]
+fn total_token_usage_includes_all_items_since_last_usage(includes_reasoning: bool) {
     let mut history = create_history_with_items(vec![assistant_msg("already counted by API")]);
     history.update_token_info(
         &TokenUsage {
@@ -1187,7 +1494,8 @@ fn total_token_usage_includes_all_items_after_last_model_generated_item() {
             ..Default::default()
         },
         /*model_context_window*/ None,
-        /*includes_reasoning*/ true,
+        includes_reasoning,
+        /*input_item_count*/ 0,
     );
     let added_user = user_msg("new user message");
     let added_tool_output = custom_tool_call_output("tool-tail", "new tool output");
@@ -1200,6 +1508,54 @@ fn total_token_usage_includes_all_items_after_last_model_generated_item() {
         history.get_total_token_usage(),
         100 + estimate_item_token_count(&added_user)
             + estimate_item_token_count(&added_tool_output)
+    );
+
+    // An empty successful response still covers the input sent with that request.
+    let input_item_count = history.raw_items().len();
+    history.update_token_info(
+        &TokenUsage {
+            total_tokens: 100,
+            ..Default::default()
+        },
+        /*model_context_window*/ None,
+        includes_reasoning,
+        input_item_count,
+    );
+    assert_eq!(history.get_total_token_usage(), 100);
+
+    // A failed response can report spending without covering its retained output.
+    let partial = reasoning_with_encrypted_content(/*len*/ 2_000);
+    history.record_items([&partial], TruncationPolicy::Tokens(10_000));
+    let mut spending = history.token_info().expect("saved usage");
+    spending.total_token_usage.total_tokens += 15;
+    history.set_token_info(Some(spending));
+    history.record_items([&added_user], TruncationPolicy::Tokens(10_000));
+    let expected =
+        100 + estimate_item_token_count(&partial) + estimate_item_token_count(&added_user);
+    assert_eq!(history.get_total_token_usage(), expected);
+
+    // Local output after the final model item is not covered by server usage.
+    history.record_items(
+        [&assistant_msg("next response"), &added_tool_output],
+        TruncationPolicy::Tokens(10_000),
+    );
+    history.update_token_info(
+        &TokenUsage {
+            total_tokens: 100,
+            ..Default::default()
+        },
+        /*model_context_window*/ None,
+        includes_reasoning,
+        input_item_count,
+    );
+    let prior_reasoning = if includes_reasoning {
+        0
+    } else {
+        estimate_item_token_count(&partial)
+    };
+    assert_eq!(
+        history.get_total_token_usage(),
+        100 + prior_reasoning + estimate_item_token_count(&added_tool_output),
     );
 }
 
@@ -1244,7 +1600,9 @@ async fn for_prompt_replaces_unavailable_message_images() {
         }
     }))
     .unwrap();
-    assert_eq!(projected, vec![ResponseItemEnvelope::new(expected)]);
+    let mut expected_envelope = history.annotated_items()[0].clone();
+    expected_envelope.item = expected;
+    assert_eq!(projected, vec![expected_envelope]);
     assert_eq!(raw_items(&history), vec![original]);
 }
 
@@ -1315,7 +1673,9 @@ async fn for_prompt_strips_media_when_model_does_not_support_it() {
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 },
                 ContentItem::InputAudio {
-                    audio_url: "data:audio/wav;base64,YXVkaW8=".to_string(),
+                    audio: AudioReference::Inline {
+                        audio_url: "data:audio/wav;base64,YXVkaW8=".to_string(),
+                    },
                 },
                 ContentItem::InputText {
                     text: "caption".to_string(),
@@ -1360,9 +1720,9 @@ async fn for_prompt_strips_media_when_model_does_not_support_it() {
                     },
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 },
-                FunctionCallOutputContentItem::InputAudio {
-                    audio_url: "data:audio/mpeg;base64,YXVkaW8=".to_string(),
-                },
+                FunctionCallOutputContentItem::inline_audio(
+                    "data:audio/mpeg;base64,YXVkaW8=".to_string(),
+                ),
             ]),
             internal_chat_message_metadata_passthrough: None,
         },
@@ -1390,9 +1750,9 @@ async fn for_prompt_strips_media_when_model_does_not_support_it() {
                     },
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 },
-                FunctionCallOutputContentItem::InputAudio {
-                    audio_url: "data:audio/ogg;base64,YXVkaW8=".to_string(),
-                },
+                FunctionCallOutputContentItem::inline_audio(
+                    "data:audio/ogg;base64,YXVkaW8=".to_string(),
+                ),
             ]),
             internal_chat_message_metadata_passthrough: None,
         },
@@ -1557,7 +1917,9 @@ async fn for_prompt_strips_media_when_model_does_not_support_it() {
         id: None,
         role: "user".to_string(),
         content: vec![ContentItem::InputAudio {
-            audio_url: "data:audio/wav;base64,YXVkaW8=".to_string(),
+            audio: AudioReference::Inline {
+                audio_url: "data:audio/wav;base64,YXVkaW8=".to_string(),
+            },
         }],
         phase: None,
         internal_chat_message_metadata_passthrough: Some(unknown_content_metadata()),
@@ -1916,6 +2278,130 @@ async fn drop_last_n_user_turns_preserves_prefix() {
 }
 
 #[test]
+fn session_end_input_does_not_consume_a_rollback_turn() {
+    let first = user_input_text_msg("first turn");
+    // Even if its content happens to look like normal pre-turn context, a saved
+    // hangup belongs to the preceding turn and must survive rollback of the next.
+    let tail =
+        user_input_text_msg("<environment_context>speech saved at hangup</environment_context>");
+    let next = user_input_text_msg("next turn");
+    let mut saved_tail = ResponseItemEnvelope::new(tail.clone());
+    saved_tail.metadata = Some(CodexHarnessMetadata {
+        realtime_session_end_input: true,
+        ..Default::default()
+    });
+
+    for (mut items, expected) in [
+        (
+            vec![ResponseItemEnvelope::new(first.clone()), saved_tail.clone()],
+            Vec::new(),
+        ),
+        (
+            vec![
+                ResponseItemEnvelope::new(first.clone()),
+                saved_tail,
+                ResponseItemEnvelope::new(next),
+            ],
+            vec![first, tail],
+        ),
+    ] {
+        let mut live = ContextManager::default();
+        live.record_annotated_items(&mut items, TruncationPolicy::Tokens(10_000));
+        let mut checkpoint = ContextManager::default();
+        checkpoint.replace_annotated(live.annotated_items().to_vec());
+
+        for mut history in [live, checkpoint] {
+            history.drop_last_n_user_turns(/*num_turns*/ 1);
+            assert_eq!(raw_items(&history), expected);
+        }
+    }
+}
+
+#[test]
+fn oversized_direct_delivery_retains_its_incomplete_marker_across_replay() {
+    let call_id = "question";
+    let mut call: ResponseItem = serde_json::from_value(serde_json::json!({
+        "type": "function_call", "call_id": call_id,
+        "namespace": "mcp__codex_apps", "name": "user_messaging_send_message",
+        "arguments": "{}",
+    }))
+    .unwrap();
+    call.set_id(Some(ResponseItemId::with_suffix("call", "question")));
+    call.set_turn_id_if_missing("turn");
+    const RECORD_BYTES: usize = 512;
+    let original = "x".repeat(RECORD_BYTES);
+    let expected = codex_history::RetainedUserMessage {
+        turn_id: "turn".to_owned(),
+        message_id: call.id().map(|id| id.as_str().to_owned()),
+        text: String::new(),
+        complete: false,
+        origin: codex_history::UserInputOrigin::User,
+        phase: None,
+    };
+    let retention = Some(MessageRetention {
+        thread_id: codex_protocol::ThreadId::new(),
+        policy: serde_json::from_value(serde_json::json!({"assistant_record_bytes": RECORD_BYTES}))
+            .unwrap(),
+    });
+    let new_history = || ContextManager::new(thread_context_ids(), retention);
+    let mut live = new_history();
+    let mut items = [
+        ResponseItemEnvelope {
+            item: call,
+            metadata: Some(CodexHarnessMetadata {
+                user_input_order: Some(0),
+                ..Default::default()
+            }),
+        },
+        ResponseItemEnvelope {
+            item: serde_json::from_value(serde_json::json!({
+                "type": "function_call_output", "call_id": call_id, "output": "Sent.",
+            }))
+            .unwrap(),
+            metadata: Some(CodexHarnessMetadata {
+                delivered_assistant_message: Some(original),
+                ..Default::default()
+            }),
+        },
+    ];
+    const TEST_HISTORY_TOKENS: usize = 10_000;
+    live.record_annotated_items(&mut items, TruncationPolicy::Tokens(TEST_HISTORY_TOKENS));
+    let saved = serde_json::to_vec(&items.map(codex_history::RolloutItem::ResponseItem)).unwrap();
+    let mut replayed = new_history();
+    let replay_items = serde_json::from_slice::<Vec<codex_history::RolloutItem>>(&saved)
+        .unwrap()
+        .into_iter()
+        .map(|item| match item {
+            codex_history::RolloutItem::ResponseItem(envelope) => envelope,
+            _ => panic!("expected a saved response item"),
+        })
+        .collect();
+    replayed.replace_annotated(replay_items);
+    replayed.restore_retained_context(/*checkpoint*/ None);
+    for history in [live, replayed] {
+        let metadata = history.annotated_items()[1].metadata.as_ref().unwrap();
+        assert_eq!(
+            (
+                metadata.delivered_assistant_message.as_deref(),
+                metadata.delivered_assistant_message_incomplete
+            ),
+            (None, true)
+        );
+        assert!(history.retained_context().has_omitted_assistant_messages());
+        let mut entries = history.retained_context().ordered_entries();
+        let Some((order, codex_history::RetainedContextEntry::AssistantMessage(message))) =
+            entries.next()
+        else {
+            panic!("missing confirmed delivery");
+        };
+        assert_eq!(
+            (order, message),
+            (codex_history::RetainedContextOrder::Local(0), &expected)
+        );
+    }
+}
+
+#[test]
 fn rollback_removes_assistant_sources_recorded_ahead_of_queued_input() {
     let mut history = root_history();
     let original = user_msg("Staging only.");
@@ -2071,6 +2557,9 @@ async fn drop_last_n_user_turns_trims_context_updates_above_rolled_back_turn() {
         developer_msg(&format!(
             "{APPS_INSTRUCTIONS_OPEN_TAG}\nROLLED_BACK_APPS_INSTRUCTIONS"
         )),
+        developer_msg(
+            "<catalog_apps_instructions>Retired Apps guidance</catalog_apps_instructions>",
+        ),
         developer_msg(&format!(
             "{PLUGINS_INSTRUCTIONS_OPEN_TAG}\nROLLED_BACK_PLUGIN_INSTRUCTIONS"
         )),
@@ -2333,7 +2822,7 @@ async fn normalization_retains_local_shell_outputs() {
 
 #[test]
 fn record_items_truncates_function_call_output_content() {
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
     // Any reasonably small token budget works; the test only cares that
     // truncation happens and the marker is present.
     let policy = TruncationPolicy::Tokens(1_000);
@@ -2377,7 +2866,7 @@ fn record_items_truncates_function_call_output_content() {
 
 #[test]
 fn record_items_truncates_custom_tool_call_output_content() {
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
     let policy = TruncationPolicy::Tokens(1_000);
     let line = "custom output that is very long\n";
     let long_output = line.repeat(2_500);
@@ -2411,7 +2900,7 @@ fn record_items_truncates_custom_tool_call_output_content() {
 
 #[test]
 fn record_items_respects_custom_token_limit() {
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
     let policy = TruncationPolicy::Tokens(10);
     let long_output = "tokenized content repeated many times ".repeat(200);
     let item = ResponseItem::FunctionCallOutput {
@@ -3278,7 +3767,9 @@ fn audio_data_url_payload_does_not_dominate_message_estimate() {
         encrypted_content: None,
         id: None,
         role: "user".to_string(),
-        content: vec![ContentItem::InputAudio { audio_url }],
+        content: vec![ContentItem::InputAudio {
+            audio: AudioReference::Inline { audio_url },
+        }],
         phase: None,
         internal_chat_message_metadata_passthrough: None,
     };
@@ -3292,6 +3783,35 @@ fn audio_data_url_payload_does_not_dominate_message_estimate() {
 }
 
 #[test]
+fn uploaded_audio_estimate_accounts_for_each_recording_instead_of_its_id() {
+    let item = ResponseItem::Message {
+        status: None,
+        encrypted_content: None,
+        id: None,
+        role: "user".to_string(),
+        content: vec![
+            ContentItem::InputAudio {
+                audio: AudioReference::File {
+                    file_id: "file_a".into(),
+                },
+            },
+            ContentItem::InputAudio {
+                audio: AudioReference::File {
+                    file_id: "file_a_longer_reference".into(),
+                },
+            },
+        ],
+        phase: None,
+        internal_chat_message_metadata_passthrough: None,
+    };
+
+    assert_eq!(
+        estimate_response_item_model_visible_bytes(&item),
+        approx_bytes_for_tokens(/*tokens*/ 24_000) as i64,
+    );
+}
+
+#[test]
 fn audio_data_url_payload_does_not_dominate_function_call_output_estimate() {
     let (audio_url, _) = pcm_wav_data_url(/*sample_count*/ 800);
     let item = ResponseItem::FunctionCallOutput {
@@ -3300,7 +3820,7 @@ fn audio_data_url_payload_does_not_dominate_function_call_output_estimate() {
         name: None,
         namespace: None,
         output: FunctionCallOutputPayload::from_content_items(vec![
-            FunctionCallOutputContentItem::InputAudio { audio_url },
+            FunctionCallOutputContentItem::inline_audio(audio_url),
         ]),
         internal_chat_message_metadata_passthrough: None,
     };
@@ -3321,7 +3841,7 @@ fn audio_data_url_payload_does_not_dominate_custom_tool_call_output_estimate() {
         call_id: "call-custom-audio".to_string(),
         name: None,
         output: FunctionCallOutputPayload::from_content_items(vec![
-            FunctionCallOutputContentItem::InputAudio { audio_url },
+            FunctionCallOutputContentItem::inline_audio(audio_url),
         ]),
         internal_chat_message_metadata_passthrough: None,
     };
@@ -3336,16 +3856,18 @@ fn audio_data_url_payload_does_not_dominate_custom_tool_call_output_estimate() {
 }
 
 #[test]
-fn malformed_audio_data_url_falls_back_to_whole_url_size_cost() {
+fn unreadable_inline_audio_cost_is_capped_at_one_full_recording() {
     let payload = "A".repeat(/*n*/ 100_000);
     let audio_url = format!("data:audio/wav;base64,{payload}");
-    let fallback_bytes = approx_bytes_for_tokens(approx_token_count(&audio_url)) as i64;
+    let fallback_bytes = approx_bytes_for_tokens(/*tokens*/ 12_000) as i64;
     let item = ResponseItem::Message {
         status: None,
         encrypted_content: None,
         id: None,
         role: "user".to_string(),
-        content: vec![ContentItem::InputAudio { audio_url }],
+        content: vec![ContentItem::InputAudio {
+            audio: AudioReference::Inline { audio_url },
+        }],
         phase: None,
         internal_chat_message_metadata_passthrough: None,
     };
@@ -3353,6 +3875,49 @@ fn malformed_audio_data_url_falls_back_to_whole_url_size_cost() {
     let estimated = estimate_response_item_model_visible_bytes(&item);
 
     assert_eq!(estimated, fallback_bytes);
+}
+
+#[test]
+fn short_riff_audio_counts_by_duration_but_stays_omitted_on_tool_replay() {
+    let mut wav = pcm_wav_bytes(4 * TEST_WAV_SAMPLE_RATE, /*bytes_per_sample*/ 2);
+    // The RIFF size is four bytes short, but the data chunk is complete.
+    let short_size = u32::try_from(wav.len() - 8 - 4).unwrap();
+    wav[4..8].copy_from_slice(&short_size.to_le_bytes());
+    let audio_url = codex_utils_audio::audio_data_url("audio/wav", &wav);
+    let audio = json!({"type": "input_audio", "audio_url": audio_url});
+    let user = from_value(json!({"type": "message", "role": "user", "content": [audio]})).unwrap();
+    assert_eq!(
+        estimate_response_item_model_visible_bytes(&user),
+        approx_bytes_for_tokens(/*tokens*/ 40) as i64
+    );
+
+    // Older dynamic tools persisted the raw output before applying the history budget.
+    let mut original = ResponseItemEnvelope {
+        item: from_value(json!({
+            "type": "function_call_output", "call_id": "clip", "output": [audio]
+        }))
+        .unwrap(),
+        metadata: Some(CodexHarnessMetadata {
+            history_truncation_token_limit: Some(13_000),
+            ..Default::default()
+        }),
+    };
+    let policy = TruncationPolicy::Tokens(13_000);
+    let mut fresh = ContextManager::default();
+    fresh.record_annotated_items(std::slice::from_mut(&mut original), policy);
+    let mut resumed = ContextManager::default();
+    resumed.replay_annotated_item(&original, policy);
+
+    assert_eq!(raw_items(&resumed), raw_items(&fresh));
+    let ResponseItem::FunctionCallOutput { output, .. } = &resumed.annotated_items()[0].item else {
+        panic!("expected function call output");
+    };
+    assert_eq!(
+        output.body,
+        FunctionCallOutputBody::ContentItems(vec![FunctionCallOutputContentItem::InputText {
+            text: "[omitted 1 audio items ...]".to_string(),
+        }])
+    );
 }
 
 #[test]
@@ -3365,13 +3930,13 @@ fn record_items_omits_audio_that_exceeds_the_output_budget() {
         namespace: None,
         output: FunctionCallOutputPayload {
             body: FunctionCallOutputBody::ContentItems(vec![
-                FunctionCallOutputContentItem::InputAudio { audio_url },
+                FunctionCallOutputContentItem::inline_audio(audio_url),
             ]),
             success: Some(true),
         },
         internal_chat_message_metadata_passthrough: None,
     };
-    let mut history = ContextManager::new();
+    let mut history = ContextManager::default();
 
     history.record_items([&item], TruncationPolicy::Tokens(50));
 

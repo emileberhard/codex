@@ -3,8 +3,10 @@
 //! Rotated credentials survive caller cancellation and remain pending until persistence succeeds.
 
 use std::fmt;
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,6 +27,7 @@ use codex_http_client::HttpClient;
 use codex_http_client::HttpClientBuilder;
 use codex_http_client::HttpClientFactory;
 use codex_keyring_store::KeyringStore;
+use codex_otel::GatewayTokenProvider;
 use http::StatusCode;
 use sha2::Digest;
 use sha2::Sha256;
@@ -42,7 +45,9 @@ mod storage;
 #[path = "oauth_session_token.rs"]
 mod token;
 
+pub use crate::oauth::OAuthDeviceCodePrompt;
 pub use codex_model_provider_info::OAuthSessionConfig;
+pub use login::OAuthLoginAttempt;
 pub use login::OAuthLoginControl;
 pub use login::OAuthSessionStatus;
 pub use login::OAuthSessionStatusChange;
@@ -63,7 +68,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 20);
 pub enum OAuthSessionError {
     #[error("Gateway sign-in required. Choose Sign in or Reconnect, then retry your request")]
     LoginRequired,
-    #[error("Gateway authentication is in progress; retry after sign-in")]
+    #[error("Another sign-in for this credential is in progress. Finish or cancel it, then retry.")]
     LoginInProgress,
 }
 
@@ -107,9 +112,8 @@ struct OAuthSessionState {
     codex_home: PathBuf,
     storage: OAuthSessionStorage,
     http_client: HttpClient,
+    http_client_factory: HttpClientFactory,
     cached_token: Arc<Mutex<OAuthSessionCache>>,
-    // Reserve explicit login independently of background credential reads and refreshes.
-    login_attempt: Arc<Mutex<()>>,
     status: tokio::sync::watch::Sender<Option<login::OAuthSessionStatusSnapshot>>,
     status_tx: tokio::sync::broadcast::Sender<OAuthSessionStatusChange>,
 }
@@ -125,7 +129,7 @@ struct OAuthSessionCache {
 }
 
 impl OAuthSessionManager {
-    /// Creates a configured OAuth session using the caller's encrypted store and HTTP policy.
+    /// Creates an OAuth session using the configured credential store and the caller's HTTP policy.
     /// Token grants never follow redirects or include primary-provider credentials or request logs.
     pub fn new(
         config: OAuthSessionConfig,
@@ -146,13 +150,17 @@ impl OAuthSessionManager {
             control: OAuthLoginControl::for_host(&codex_home, http_client_factory),
             allow_interactive_login: true,
             state: Arc::new(OAuthSessionState {
+                storage: OAuthSessionStorage::new(
+                    codex_home.clone(),
+                    config.credentials_store,
+                    keyring,
+                ),
                 config,
                 status_tx: login::status_sender_for_host(&codex_home, http_client_factory),
-                storage: OAuthSessionStorage::new(codex_home.clone(), keyring),
                 codex_home,
                 http_client,
+                http_client_factory: http_client_factory.clone(),
                 cached_token: Arc::new(Mutex::new(OAuthSessionCache::default())),
-                login_attempt: Arc::new(Mutex::new(())),
                 status: tokio::sync::watch::channel(/*init*/ None).0,
             }),
         })
@@ -231,6 +239,7 @@ impl OAuthSessionManager {
             && cached.token == cached.login_required
         {
             if self.interactive_login_allowed() {
+                let _attempt = self.try_start_login()?;
                 return self.authorize_with_browser(&mut cached, open_browser).await;
             }
             return Err(self.login_required_error(cached.token.as_ref()));
@@ -280,6 +289,7 @@ impl OAuthSessionManager {
                 == Some(&OAuthSessionError::LoginRequired)
         }) && self.interactive_login_allowed()
         {
+            let _attempt = self.try_start_login()?;
             return self.authorize_with_browser(&mut cached, open_browser).await;
         }
         result
@@ -425,20 +435,11 @@ impl OAuthSessionManager {
     }
 
     fn load_token(&self) -> io::Result<Option<StoredToken>> {
-        self.state
-            .storage
-            .load(&self.credential_id())?
-            .map(|value| {
-                serde_json::from_str(&value)
-                    .map_err(|_| io::Error::other("stored provider OAuth credentials are invalid"))
-            })
-            .transpose()
+        self.state.storage.load(&self.credential_id())
     }
 
     fn save_token(&self, token: &StoredToken) -> io::Result<()> {
-        let value = serde_json::to_string(token)
-            .map_err(|_| io::Error::other("failed to encode provider OAuth credentials"))?;
-        self.state.storage.save(&self.credential_id(), &value)
+        self.state.storage.save(&self.credential_id(), token)
     }
 
     async fn authorize_with_browser(
@@ -510,6 +511,21 @@ impl OAuthSessionManager {
                 error_body_limit: ErrorBodyLimit::Bytes(8 * 1024),
             },
         )
+    }
+}
+
+impl GatewayTokenProvider for OAuthSessionManager {
+    fn access_token<'a>(
+        &'a self,
+        rejected: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = io::Result<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let session = self.clone().without_interactive_login();
+            match rejected {
+                Some(token) => session.refresh_access_token(token).await,
+                None => session.resolve_access_token().await,
+            }
+        })
     }
 }
 

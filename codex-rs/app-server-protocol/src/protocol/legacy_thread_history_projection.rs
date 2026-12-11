@@ -34,15 +34,18 @@ impl LegacyThreadHistoryProjection {
 
     pub fn project(&mut self, item: &RolloutItem) -> Result<ThreadHistoryChangeSet, String> {
         let source = match item {
-            RolloutItem::EventMsg(codex_protocol::protocol::EventMsg::AgentMessage(event)) => {
-                event.source_item.as_ref()
-            }
-            RolloutItem::EventMsg(codex_protocol::protocol::EventMsg::AgentReasoning(event)) => {
-                event.source_item.as_ref()
-            }
-            RolloutItem::EventMsg(
-                codex_protocol::protocol::EventMsg::AgentReasoningRawContent(event),
-            ) => event.source_item.as_ref(),
+            RolloutItem::EventMsg {
+                event: codex_protocol::protocol::EventMsg::AgentMessage(event),
+                ..
+            } => event.source_item.as_ref(),
+            RolloutItem::EventMsg {
+                event: codex_protocol::protocol::EventMsg::AgentReasoning(event),
+                ..
+            } => event.source_item.as_ref(),
+            RolloutItem::EventMsg {
+                event: codex_protocol::protocol::EventMsg::AgentReasoningRawContent(event),
+                ..
+            } => event.source_item.as_ref(),
             _ => None,
         };
         if source.is_some_and(|source| source.index >= 200) {
@@ -125,6 +128,7 @@ mod tests {
     fn start(id: &str) -> RolloutItem {
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_id: id.into(),
+            client_turn_id: None,
             turn_attribution: None,
             root_turn_id: None,
             trace_id: None,
@@ -142,6 +146,7 @@ mod tests {
             memory_citation: None,
             delivery: None,
             questions: None,
+            moderation: None,
         }))
     }
 

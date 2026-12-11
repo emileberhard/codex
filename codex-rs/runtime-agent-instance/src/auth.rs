@@ -3,6 +3,7 @@
 use crate::ActorInfo;
 use crate::RegistrationError;
 use crate::RuntimeAgentInstance;
+use crate::RuntimeAuthBinding;
 use crate::RuntimeAuthError;
 use codex_api::AuthError;
 use codex_api::AuthHeaderTelemetry;
@@ -11,15 +12,17 @@ use codex_api::AuthProvider;
 use codex_features::RuntimeAuthMode;
 use codex_http_client::CHATGPT_ACCOUNT_ID_HEADER;
 use codex_http_client::HttpClientFactory;
+use codex_http_client::OPENAI_AGENT_ASSERTION_HEADER;
+use codex_http_client::OPENAI_FEDRAMP_HEADER;
+use codex_http_client::RUNTIME_AUTH_HEADERS;
 use codex_login::AuthChangeState;
+use codex_login::AuthOwner;
 use codex_login::CodexAuth;
 use http::HeaderMap;
 use http::HeaderValue;
 use http::StatusCode;
 use http::header::AUTHORIZATION;
 use std::sync::Arc;
-
-const AGENT_ASSERTION: &str = "x-openai-agent-assertion";
 
 /// Request-scoped credentials and transport selected with their matching runtime.
 #[derive(Clone)]
@@ -28,6 +31,8 @@ pub struct RuntimeAuth {
     pub(crate) auth: CodexAuth,
     pub(crate) http_client_factory: HttpClientFactory,
     pub(crate) change_state: AuthChangeState,
+    pub(crate) owner: AuthOwner,
+    pub(crate) binding: Arc<RuntimeAuthBinding>,
 }
 
 impl std::fmt::Debug for RuntimeAuth {
@@ -61,6 +66,14 @@ impl RuntimeAuth {
 
     pub fn change_state(&self) -> AuthChangeState {
         self.change_state
+    }
+
+    pub fn auth_owner(&self) -> &AuthOwner {
+        &self.owner
+    }
+
+    pub fn binding(&self) -> &Arc<RuntimeAuthBinding> {
+        &self.binding
     }
 
     /// Preserve the caller's transport settings and restrictions while binding requests to
@@ -102,7 +115,10 @@ impl RuntimeAuth {
                     AuthError::Build("runtime actor credential is unavailable".to_string())
                 })?;
                 headers.insert(AUTHORIZATION, secret_header(&format!("Bearer {token}"))?);
-                headers.insert(AGENT_ASSERTION, secret_header(assertion.as_str())?);
+                headers.insert(
+                    OPENAI_AGENT_ASSERTION_HEADER,
+                    secret_header(assertion.as_str())?,
+                );
             }
             RuntimeAuthMode::AssertionOnly => {
                 headers.insert(
@@ -119,7 +135,7 @@ impl RuntimeAuth {
             );
         }
         if self.auth().is_fedramp_account() {
-            headers.insert("x-openai-fedramp", HeaderValue::from_static("true"));
+            headers.insert(OPENAI_FEDRAMP_HEADER, HeaderValue::from_static("true"));
         }
         Ok(headers)
     }
@@ -169,8 +185,11 @@ impl From<RuntimeAuthError> for AuthError {
             RuntimeAuthError::Unavailable
             | RuntimeAuthError::Unsupported
             | RuntimeAuthError::UnsupportedResourceSelection
+            | RuntimeAuthError::InvalidResourceSelection(_)
             | RuntimeAuthError::Changed
             | RuntimeAuthError::RefreshFailed
+            | RuntimeAuthError::RefreshTokenFailed(_)
+            | RuntimeAuthError::Task(_)
             | RuntimeAuthError::KeyGeneration
             | RuntimeAuthError::Registration(
                 RegistrationError::InvalidEndpoint
@@ -187,12 +206,7 @@ impl From<RuntimeAuthError> for AuthError {
 }
 
 fn replace_auth_headers(mut headers: HeaderMap, auth: HeaderMap) -> HeaderMap {
-    for name in [
-        AUTHORIZATION.as_str(),
-        AGENT_ASSERTION,
-        CHATGPT_ACCOUNT_ID_HEADER,
-        "x-openai-fedramp",
-    ] {
+    for &name in RUNTIME_AUTH_HEADERS {
         headers.remove(name);
     }
     headers.extend(auth);

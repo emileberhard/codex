@@ -124,6 +124,42 @@ fn bootstrap_reports_updater_bind_failure() -> Result<()> {
 }
 
 #[test]
+fn start_applies_feature_overrides_only_when_launching() -> Result<()> {
+    let daemon = TestDaemon::new()?;
+    let settings_path = daemon.home.path().join("app-server-daemon/settings.json");
+    std::fs::write(
+        &settings_path,
+        br#"{"updater":{"autoUpdateEnabled":false}}"#,
+    )?;
+    let mut previous_pid = None;
+    for (prefer_mxc, expected_status) in [(true, "started"), (false, "alreadyRunning")] {
+        let output = daemon
+            .command()
+            .args(["app-server", "daemon", "start", "-c"])
+            .arg(format!("features.prefer_mxc={prefer_mxc}"))
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let output: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(output["status"], expected_status);
+        let settings: Value = serde_json::from_slice(&std::fs::read(&settings_path)?)?;
+        assert_eq!(
+            settings["featureOverrides"],
+            serde_json::json!({"prefer_mxc": true})
+        );
+        let pid = daemon.pid("app-server.pid")?;
+        if let Some(previous_pid) = previous_pid {
+            assert_eq!(pid, previous_pid);
+        }
+        previous_pid = Some(pid);
+    }
+    Ok(())
+}
+
+#[test]
 fn explicit_restart_applies_feature_overrides_and_preserves_saved_settings() -> Result<()> {
     let daemon = TestDaemon::new()?;
     let settings_path = daemon.home.path().join("app-server-daemon/settings.json");
@@ -152,6 +188,8 @@ fn explicit_restart_applies_feature_overrides_and_preserves_saved_settings() -> 
                 "connectors",
                 "-c",
                 "features.network_proxy.enabled=false",
+                "-c",
+                "features.send_message_to_user_async.root_agent=true",
             ],
             true,
         ),
@@ -181,30 +219,32 @@ fn explicit_restart_applies_feature_overrides_and_preserves_saved_settings() -> 
                 "api_key_model_discovery": discovery,
                 "auth_elicitation": true,
                 "apps": false,
-                "network_proxy": false
+                "network_proxy": false,
+                "send_message_to_user_async": true
             })
         );
         assert_eq!(settings["updater"]["autoUpdateEnabled"], false);
     }
     // Non-toggle config keys must fail before stopping the daemon or saving settings.
     let saved_settings = std::fs::read(&settings_path)?;
-    let output = daemon
-        .command()
-        .args([
-            "app-server",
-            "daemon",
-            "restart",
-            "--enable",
-            "tool_registry",
-        ])
-        .output()?;
-    assert!(!output.status.success());
+    let mut errors = String::new();
+    for action in ["start", "restart"] {
+        let output = daemon
+            .command()
+            .args(["app-server", "daemon", action, "--enable", "tool_registry"])
+            .output()?;
+        assert!(!output.status.success());
+        errors.push_str(&String::from_utf8(output.stderr)?);
+        assert_eq!(std::fs::read(&settings_path)?, saved_settings);
+        assert_eq!(Some(u64::from(daemon.pid("app-server.pid")?)), previous_pid);
+    }
     insta::assert_snapshot!(
-        String::from_utf8(output.stderr)?,
-        @"Error: daemon restart requires a boolean feature toggle: tool_registry"
+        errors,
+        @"
+        Error: daemon start requires a boolean feature toggle: tool_registry
+        Error: daemon restart requires a boolean feature toggle: tool_registry
+        "
     );
-    assert_eq!(std::fs::read(&settings_path)?, saved_settings);
-    assert_eq!(Some(u64::from(daemon.pid("app-server.pid")?)), previous_pid);
     assert_eq!(daemon.lifecycle("version")?["status"], "running");
     Ok(())
 }
@@ -445,6 +485,45 @@ fn wall_clock_shift_keeps_server_and_updater_managed() -> Result<()> {
     wait_for_exit(server_pid)?;
     assert_ne!(daemon.pid("app-server.pid")?, server_pid);
     assert_eq!(daemon.pid("app-server-updater.pid")?, updater_pid);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_daemon_and_updater_start_with_busybox_ps() -> Result<()> {
+    let daemon = TestDaemon::new()?;
+    // Simulate BusyBox rejecting the ps arguments, only for these CLI processes.
+    std::os::unix::fs::symlink("/bin/false", daemon.home.path().join("ps"))?;
+    let path = std::env::join_paths(std::iter::once(daemon.home.path().to_owned()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))?;
+    for (action, expected) in [
+        ("start", "started"),
+        ("version", "running"),
+        ("stop", "stopped"),
+    ] {
+        let output = daemon
+            .command()
+            .env("PATH", &path)
+            .args(["app-server", "daemon", action])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "daemon {action} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(response["status"], expected);
+        if action == "start" {
+            for name in ["app-server.pid", "app-server-updater.pid"] {
+                let record =
+                    std::fs::read(daemon.home.path().join("app-server-daemon").join(name))?;
+                let record: Value = serde_json::from_slice(&record)?;
+                assert_eq!(record["processStartTime"], "");
+                assert!(record["processIdentity"].is_object());
+            }
+        }
+    }
     Ok(())
 }
 

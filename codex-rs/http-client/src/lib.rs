@@ -9,6 +9,7 @@ mod client_builder;
 mod client_tls;
 mod custom_ca;
 mod error;
+mod header_map;
 mod native_roots;
 mod network_policy;
 mod openai_endpoints;
@@ -44,6 +45,8 @@ pub use crate::custom_ca::build_rustls_client_config_with_custom_ca;
 pub use crate::custom_ca::maybe_build_rustls_client_config_with_custom_ca;
 pub use crate::error::StreamError;
 pub use crate::error::TransportError;
+pub use crate::header_map::CodexHeaderMap;
+pub use crate::header_map::RequestIdSummary;
 pub use crate::network_policy::DestinationPolicy;
 pub use crate::network_policy::NetworkPermit;
 pub use crate::network_policy::NetworkPolicy;
@@ -54,8 +57,11 @@ pub use crate::openai_endpoints::OpenAiDestination;
 pub use crate::openai_endpoints::classify_openai_api_url;
 pub use crate::openai_endpoints::is_openai_api_url;
 pub use crate::openai_headers::CHATGPT_ACCOUNT_ID_HEADER;
+pub use crate::openai_headers::OPENAI_AGENT_ASSERTION_HEADER;
+pub use crate::openai_headers::OPENAI_FEDRAMP_HEADER;
 pub use crate::openai_headers::OPENAI_ORGANIZATION_HEADER;
 pub use crate::openai_headers::OPENAI_PROJECT_HEADER;
+pub use crate::openai_headers::RUNTIME_AUTH_HEADERS;
 pub use crate::outbound_proxy::BuildRouteAwareHttpClientError;
 pub use crate::outbound_proxy::ClientRouteClass;
 pub use crate::outbound_proxy::HttpClientFactory;
@@ -84,6 +90,7 @@ pub use crate::transport::ByteStream;
 pub use crate::transport::HttpTransport;
 pub use crate::transport::ReqwestTransport;
 pub use crate::transport::StreamResponse;
+pub use crate::transport::bounded_response_bytes;
 
 #[cfg(windows)]
 mod windows_proxy_auth;
@@ -118,4 +125,12 @@ pub fn validate_endpoint_url(value: &str, field: &str) -> Result<Url, String> {
         ));
     }
     Ok(url)
+}
+
+/// Validates a credential-bearing HTTPS endpoint without including the URL in errors.
+pub fn validate_https_endpoint_url(value: &str, field: &str) -> Result<Url, String> {
+    validate_endpoint_url(value, field)
+        .ok()
+        .filter(|url| url.scheme() == "https")
+        .ok_or_else(|| format!("{field} URLs must use HTTPS without userinfo or fragments"))
 }

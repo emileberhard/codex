@@ -15,7 +15,6 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::EnvVarError;
 use codex_protocol::error::Result;
 use codex_protocol::openai_models::ModelsResponse;
-use codex_protocol::openai_models::ToolMode;
 
 use crate::ProviderCapabilities;
 use crate::RemoteCompactionSupport;
@@ -160,14 +159,16 @@ impl ModelProvider for GcpModelProvider {
         model_catalog.models.retain(|model| {
             matches!(
                 model.slug.as_str(),
-                "gpt-6-astra" | "gpt-6-luna" | "gpt-6.1-sol" | "gpt-6.1-terra"
+                "gpt-6-astra"
+                    | "gpt-6-luna"
+                    | "gpt-6.1-sol"
+                    | "gpt-6.1-terra"
+                    | "gpt-6.2-astra"
+                    | "gpt-6.2-sol"
             )
         });
-        // Vertex supports function tools, namespaces, and client-side tool search, but not
-        // Responses Lite or custom tools.
+        // Vertex disables the standalone apply_patch tool.
         for model in &mut model_catalog.models {
-            model.use_responses_lite = false;
-            model.tool_mode = Some(ToolMode::Direct);
             model.apply_patch_tool_type = None;
         }
         Arc::new(StaticModelsManager::new(

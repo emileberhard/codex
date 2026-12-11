@@ -344,6 +344,7 @@ async fn resume_restores_dynamic_tools_from_rollout_with_sqlite_enabled() -> Res
                 name: tool_name.to_string(),
                 description: tool_description.to_string(),
                 input_schema: input_schema.clone(),
+                output_schema: None,
                 defer_loading: false,
             },
         )],
@@ -558,6 +559,7 @@ async fn backfill_scans_existing_rollouts() -> Result<()> {
             fs::create_dir_all(parent).expect("should create rollout directory");
             let session_meta_line = SessionMetaLine {
                 meta: SessionMeta {
+                    account_scoped: false,
                     attached_thread: false,
                     creator_user_id: None,
                     creator_account_id: None,

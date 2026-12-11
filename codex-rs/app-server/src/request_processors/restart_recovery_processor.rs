@@ -24,17 +24,22 @@ impl ThreadRequestProcessor {
             Ok(thread) => thread,
             Err(_) => {
                 let already_suspended = self
-                    .thread_turns_list_response_inner(ThreadTurnsListParams {
-                        thread_id: params.thread_id,
-                        cursor: None,
-                        limit: Some(1),
-                        sort_direction: Some(SortDirection::Desc),
-                        items_view: Some(TurnItemsView::Summary),
-                    })
+                    .thread_turns_list_response_inner(
+                        ThreadTurnsListParams {
+                            thread_id: params.thread_id,
+                            cursor: None,
+                            limit: Some(1),
+                            sort_direction: Some(SortDirection::Desc),
+                            items_view: Some(TurnItemsView::Summary),
+                        },
+                        /*experimental_api_enabled*/ false,
+                    )
                     .await?
                     .data
                     .into_iter()
-                    .any(|turn| turn.id == params.turn_id && turn.status == TurnStatus::InProgress);
+                    .any(|turn| {
+                        turn.turn.id == params.turn_id && turn.turn.status == TurnStatus::InProgress
+                    });
                 return Ok(ThreadRestartSuspendResponse {
                     outcome: if already_suspended {
                         ThreadRestartSuspendOutcome::Suspended {
@@ -111,16 +116,20 @@ impl ThreadRequestProcessor {
             )));
         }
         if let Some(turn) = self
-            .thread_turns_list_response_inner(ThreadTurnsListParams {
-                thread_id: params.thread_id.clone(),
-                cursor: None,
-                limit: Some(1),
-                sort_direction: Some(SortDirection::Desc),
-                items_view: Some(TurnItemsView::Summary),
-            })
+            .thread_turns_list_response_inner(
+                ThreadTurnsListParams {
+                    thread_id: params.thread_id.clone(),
+                    cursor: None,
+                    limit: Some(1),
+                    sort_direction: Some(SortDirection::Desc),
+                    items_view: Some(TurnItemsView::Summary),
+                },
+                /*experimental_api_enabled*/ false,
+            )
             .await?
             .data
             .into_iter()
+            .map(|turn| turn.turn)
             .find(|turn| turn.id == params.turn_id)
             .filter(|turn| matches!(turn.status, TurnStatus::Completed | TurnStatus::Failed))
         {
@@ -148,6 +157,7 @@ impl ThreadRequestProcessor {
             .insert(params.turn_id.clone());
         let submission = thread
             .recover_turn_if_idle(RecoverTurnRequest {
+                prompt_cache_ttl: None,
                 turn_id: params.turn_id.clone(),
                 thread_settings,
                 trace: self.request_trace_context(&request_id).await,
@@ -373,6 +383,7 @@ fn in_progress_turn(turn_id: String, root_turn_id: Option<String>) -> Turn {
     Turn {
         id: turn_id,
         root_turn_id,
+        client_turn_id: None,
         items: Vec::new(),
         items_view: TurnItemsView::NotLoaded,
         error: None,

@@ -124,12 +124,12 @@ async fn thread_fork_cuts_the_source_turn_as_interrupted(
         [
             RolloutLine { item: RolloutItem::SessionMeta(_), .. },
             RolloutLine {
-                item: RolloutItem::EventMsg(EventMsg::ThreadSettingsApplied(_)),
+                item: RolloutItem::EventMsg { event: EventMsg::ThreadSettingsApplied(_), .. },
                 ..
             },
             RolloutLine { item: RolloutItem::ResponseItem(_), .. },
             RolloutLine {
-                item: RolloutItem::EventMsg(EventMsg::TurnAborted(aborted)),
+                item: RolloutItem::EventMsg { event: EventMsg::TurnAborted(aborted), .. },
                 ..
             },
         ] if aborted.turn_id.as_deref() == Some(TURN_ID)
@@ -149,6 +149,7 @@ async fn thread_fork_cuts_the_source_turn_as_interrupted(
         .await?;
     let turn_summaries = turns
         .iter()
+        .map(|turn| &turn.turn)
         .map(|turn| {
             (
                 turn.id.as_str(),
@@ -284,6 +285,7 @@ async fn append_all(path: &Path, items: &[RolloutItem]) -> Result<()> {
 
 fn turn_started() -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
+        client_turn_id: None,
         turn_attribution: None,
         turn_id: TURN_ID.to_string(),
         root_turn_id: None,
@@ -296,6 +298,7 @@ fn turn_started() -> RolloutItem {
 
 fn turn_completed() -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+        client_turn_id: None,
         root_turn_id: None,
         turn_id: TURN_ID.to_string(),
         last_agent_message: None,
@@ -309,6 +312,7 @@ fn turn_completed() -> RolloutItem {
 
 fn user_input(thread_id: ThreadId, id: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+        content_token_count: None,
         thread_id,
         turn_id: TURN_ID.to_string(),
         item: TurnItem::UserMessage(UserMessageItem {
@@ -326,6 +330,7 @@ fn user_input(thread_id: ThreadId, id: &str) -> RolloutItem {
 
 fn assistant_message(thread_id: ThreadId, id: &str) -> [RolloutItem; 3] {
     let item = TurnItem::AgentMessage(AgentMessageItem {
+        moderation: None,
         id: id.to_string(),
         content: vec![AgentMessageContent::Text {
             text: format!("{id} answer"),
@@ -343,6 +348,7 @@ fn assistant_message(thread_id: ThreadId, id: &str) -> [RolloutItem; 3] {
             started_at_ms: 0,
         })),
         RolloutItem::EventMsg(EventMsg::ItemCompleted(ItemCompletedEvent {
+            content_token_count: None,
             thread_id,
             turn_id: TURN_ID.to_string(),
             item,

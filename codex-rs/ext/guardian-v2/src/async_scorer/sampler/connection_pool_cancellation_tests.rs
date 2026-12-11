@@ -153,12 +153,14 @@ async fn cancellation_preserves_unused_sockets_and_backpressured_completion() ->
         .execution(
             &sample_request("stale"),
             Vec::new(),
-            /*auth_owner_generation*/ None,
+            /*auth_owner*/ None,
         )
         .request;
     // Cancel before this current-thread runtime can dispatch, then reuse its only socket.
     let stream = lease.stream_request(&request).await?;
-    drop(PendingResponse::new(stream, lease, /*metrics*/ None));
+    drop(PendingResponse::new(
+        stream, lease, /*metrics*/ None, /*usage*/ None,
+    ));
     let cleanup = pool
         .classifications
         .acquire_many(u32::try_from(MAX_CONCURRENT_REQUESTS)?);

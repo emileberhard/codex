@@ -4,11 +4,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use codex_network_proxy::NetworkPolicyDecider;
 use codex_sandboxing::SandboxType;
 use tokio::sync::broadcast;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use crate::ExecServerError;
 use crate::ProcessId;
@@ -74,6 +77,7 @@ pub(crate) struct ExecProcessEventLog {
 }
 
 struct ExecProcessEventLogInner {
+    exit_reported: AtomicBool,
     history: StdMutex<ExecProcessEventHistory>,
     live_tx: broadcast::Sender<ExecProcessEvent>,
     event_capacity: usize,
@@ -113,12 +117,21 @@ impl ExecProcessEventLog {
         let (live_tx, _live_rx) = broadcast::channel(event_capacity);
         Self {
             inner: Arc::new(ExecProcessEventLogInner {
+                exit_reported: AtomicBool::new(false),
                 history: StdMutex::new(ExecProcessEventHistory::default()),
                 live_tx,
                 event_capacity,
                 byte_capacity,
             }),
         }
+    }
+
+    pub(crate) fn report_exit(&self) {
+        self.inner.exit_reported.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn exit_reported(&self) -> bool {
+        self.inner.exit_reported.load(Ordering::Acquire)
     }
 
     pub(crate) fn publish(&self, event: ExecProcessEvent) {
@@ -203,6 +216,10 @@ pub trait ExecProcess: Send + Sync {
     fn local_process_identity(&self) -> Option<codex_utils_pty::LocalProcessIdentity> {
         None
     }
+    /// Whether the executor has reported exit, even if output is still being replayed.
+    fn exit_reported(&self) -> bool {
+        false
+    }
 
     fn subscribe_wake(&self) -> watch::Receiver<u64>;
 
@@ -220,10 +237,33 @@ pub trait ExecProcess: Send + Sync {
     fn signal(&self, signal: ProcessSignal) -> ExecProcessFuture<'_, ()>;
 
     fn terminate(&self) -> ExecProcessFuture<'_, ()>;
+
+    /// Allow cleanup before forcing termination when the backend supports it.
+    fn terminate_gracefully(&self) -> ExecProcessFuture<'_, ()> {
+        self.terminate()
+    }
+
+    /// Own termination of an unregistered process after its caller stops waiting.
+    fn abandon_start(self: Arc<Self>)
+    where
+        Self: 'static,
+    {
+        tokio::spawn(async move {
+            let _ = self.terminate().await;
+        });
+    }
 }
 
 pub type ExecProcessFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, ExecServerError>> + Send + 'a>>;
+
+/// Controller-side options for a single launch attempt.
+#[derive(Default)]
+pub struct ExecStartOptions {
+    pub network_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
+    /// Prevent dispatch after connection setup if the caller has cancelled.
+    pub cancel_before_start: Option<CancellationToken>,
+}
 
 pub trait ExecBackend: Send + Sync {
     fn start(&self, params: ExecParams) -> ExecBackendFuture<'_>;
@@ -239,17 +279,25 @@ pub trait ExecBackend: Send + Sync {
         })
     }
 
-    /// Starts a process with an authoritative controller-side policy decider.
-    fn start_with_network_policy_decider(
+    fn start_with_options(
         &self,
-        _params: ExecParams,
-        _decider: Arc<dyn NetworkPolicyDecider>,
+        params: ExecParams,
+        options: ExecStartOptions,
     ) -> ExecBackendFuture<'_> {
-        Box::pin(async {
-            Err(ExecServerError::Protocol(
-                "exec backend does not support remote network policy decisions".to_string(),
-            ))
-        })
+        if options.network_policy_decider.is_some() {
+            return Box::pin(async {
+                Err(ExecServerError::Protocol(
+                    "exec backend does not support remote network policy decisions".to_string(),
+                ))
+            });
+        }
+        if options
+            .cancel_before_start
+            .is_some_and(|token| token.is_cancelled())
+        {
+            return Box::pin(async { Err(ExecServerError::StartCancelled) });
+        }
+        self.start(params)
     }
 }
 

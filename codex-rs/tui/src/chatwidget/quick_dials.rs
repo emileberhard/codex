@@ -49,7 +49,11 @@ fn quick_dial_label(dial: &QuickDial) -> String {
 }
 
 impl ChatWidget {
-    pub(super) fn quick_dial_hud(&self) -> ShortcutHud {
+    pub(crate) fn quick_dial_menu_open(&self) -> bool {
+        self.quick_dial_menu
+    }
+
+    pub(crate) fn quick_dial_hud(&self) -> ShortcutHud {
         let mut entries: Vec<_> = (1..=9)
             .chain(std::iter::once(/*value*/ 0))
             .filter_map(|slot| {
@@ -105,7 +109,7 @@ impl ChatWidget {
     pub(super) fn current_model_quick_dial(&self) -> Result<QuickDial, &'static str> {
         let Some(model) = self
             .model_catalog
-            .models
+            .models()
             .iter()
             .find(|model| model.model == self.current_model() && model.show_in_picker)
             .filter(|_| !self.restrict_model_picker_to_luna_reserve())
@@ -131,11 +135,9 @@ impl ChatWidget {
             .current_service_tier()
             .filter(|tier| *tier != SERVICE_TIER_DEFAULT_REQUEST_VALUE)
             .unwrap_or("standard");
-        if !matches!(speed, "standard" | "flex")
-            && !model
-                .service_tiers
-                .iter()
-                .any(|tier| tier.id == speed && self.config.features.service_tier_enabled(&tier.id))
+        if speed != "standard"
+            && !self.allows_unadvertised_speed(speed)
+            && !self.model_speed_tiers(model).any(|tier| tier.id == speed)
         {
             return Err("Choose an available speed with /model before saving.");
         }
@@ -505,8 +507,11 @@ impl ChatWidget {
             if !self.bottom_pane.no_modal_or_popup_active() {
                 return;
             }
-            self.set_footer_hint_override(Some(Vec::new()));
+            if !self.local_settings.workspace_enabled(&self.config) {
+                self.set_footer_hint_override(Some(Vec::new()));
+            }
             self.quick_dial_menu = true;
+            self.request_redraw();
         }
     }
 
@@ -587,7 +592,7 @@ impl ChatWidget {
                 Some(crate::activation_key_guard::ActivationKeyGuard::new_at(
                     KeyBinding::from_event(key),
                     Instant::now(),
-                    /*key_releases_reported*/ false,
+                    /*reported_repeats_only*/ false,
                 ));
         }
         consumed

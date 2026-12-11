@@ -30,6 +30,10 @@ fn settings_item(
         ThreadSettingsAppliedEvent {
             thread_id: None,
             thread_settings: ThreadSettingsSnapshot {
+                guardian_retention: None,
+                requested_approvals_reviewer: None,
+                spawn_environment_ids: None,
+                spawn_service_tier_override: None,
                 disabled_plugin_ids: Vec::new(),
                 model: "gpt-5".to_string(),
                 model_provider_id: "openai".to_string(),
@@ -64,18 +68,15 @@ fn turn_context_item(
     active_permission_profile: Option<ActivePermissionProfile>,
 ) -> RolloutItem {
     RolloutItem::TurnContext(TurnContextItem {
+        direct_only_tool_namespaces: None,
         turn_id: Some(turn_id.to_string()),
         root_turn_id: None,
         disabled_plugin_ids: None,
         cwd: cwd(),
         approval_policy,
         approvals_reviewer,
-        sandbox_policy: permission_profile
-            .to_legacy_sandbox_policy(cwd().as_path())
-            .expect("legacy sandbox policy"),
-        permission_profile: Some(permission_profile),
+        permission_profile,
         active_permission_profile,
-        file_system_sandbox_policy: None,
         model: "gpt-5".to_string(),
         comp_hash: None,
         collaboration_mode: None,

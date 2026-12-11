@@ -75,7 +75,6 @@ use crate::events::codex_compaction_event_params;
 use crate::events::codex_goal_event_params;
 use crate::events::codex_hook_run_metadata;
 use crate::events::codex_plugin_install_requested_metadata;
-use crate::events::codex_plugin_metadata;
 use crate::events::codex_plugin_used_metadata;
 use crate::events::plugin_state_event_type;
 use crate::events::subagent_source_name;
@@ -111,6 +110,7 @@ use crate::facts::SkillInvocationLocation;
 use crate::facts::SkillInvokedInput;
 use crate::facts::SubAgentThreadStartedInput;
 use crate::facts::ThreadInitializationMode;
+use crate::facts::TurnAnalyticsMetadata;
 use crate::facts::TurnCodexError;
 use crate::facts::TurnCodexErrorFact;
 use crate::facts::TurnProfile;
@@ -123,6 +123,9 @@ use crate::facts::TurnTokenUsageFact;
 use crate::guardian_v2::GuardianV2EventKind;
 use crate::guardian_v2::GuardianV2EventParams;
 use crate::guardian_v2::GuardianV2EventRequest;
+use crate::mcp_runtime_refresh::McpRuntimeRefreshEvent;
+use crate::mcp_runtime_refresh::McpRuntimeRefreshEventParams;
+use crate::mcp_runtime_refresh::McpRuntimeRefreshEventRequest;
 use crate::now_unix_millis;
 use crate::now_unix_seconds;
 use crate::option_i64_to_u64;
@@ -166,6 +169,7 @@ use codex_login::default_client::originator;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary;
+use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::items::ModelInvocationContext;
 use codex_protocol::items::is_safe_plugin_relative_path;
 use codex_protocol::mcp::is_node_repl_backed_connector;
@@ -183,6 +187,7 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 const MAX_TOOL_RESPONSE_ENTRIES: usize = 256;
 const MAX_RECENT_VOICE_SESSION_WINDOWS: usize = 16;
 
@@ -211,6 +216,7 @@ pub(crate) fn valid_plugin_measurement_row(row: &PluginMeasurementRow) -> bool {
 // Match the fact queue capacity: analytics must not retain an unlimited number
 // of incomplete turns when lifecycle facts are dropped.
 const MAX_PENDING_TURNS: usize = 256;
+const MAX_PENDING_MCP_RUNTIME_REFRESHES: usize = 256;
 
 #[derive(Default)]
 pub(crate) struct AnalyticsReducer {
@@ -226,6 +232,7 @@ pub(crate) struct AnalyticsReducer {
     item_review_summaries: HashMap<ToolItemKey, ItemReviewSummary>,
     // Bounded to 256 entries, keeping linear lookups small; evict the oldest entry when full.
     pending_mcp_tool_elicitations: VecDeque<(ToolItemKey, ElicitationType)>,
+    pending_mcp_runtime_refreshes: VecDeque<McpRuntimeRefreshEvent>,
 }
 
 struct ConnectionState {
@@ -377,6 +384,12 @@ impl<'a> AnalyticsDropSite<'a> {
     }
 }
 
+type ThreadContext<'a> = (
+    &'a ConnectionState,
+    &'a ThreadAnalyticsState,
+    &'a ThreadMetadataState,
+);
+
 enum MissingAnalyticsContext {
     ThreadConnection,
     Connection { connection_id: u64 },
@@ -475,6 +488,14 @@ struct CompletedTurnState {
     duration_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Default)]
+enum TurnDictation {
+    #[default]
+    NoUserInput,
+    Unknown,
+    Known(bool),
+}
+
 #[derive(Default)]
 struct TurnState {
     connection_id: Option<u64>,
@@ -491,6 +512,7 @@ struct TurnState {
     codex_error: Option<TurnCodexError>,
     latest_diff: Option<String>,
     steer_count: usize,
+    dictation: TurnDictation,
     tool_counts: TurnToolCounts,
     completed_cua_tool_item_ids: HashSet<String>,
     resource_skill_invocations: HashSet<String>,
@@ -767,6 +789,9 @@ impl AnalyticsReducer {
                         )));
                     }
                 }
+                CustomAnalyticsFact::McpRuntimeRefresh(input) => {
+                    self.ingest_mcp_runtime_refresh(*input, out);
+                }
                 CustomAnalyticsFact::GuardianV2(input) => {
                     let event_type = match &input.kind {
                         GuardianV2EventKind::Classification { .. } => {
@@ -815,6 +840,19 @@ impl AnalyticsReducer {
                 }
                 CustomAnalyticsFact::TurnCodexError(input) => {
                     self.ingest_turn_codex_error(*input);
+                }
+                CustomAnalyticsFact::AcceptedUserInput {
+                    turn_id,
+                    used_dictation,
+                } => {
+                    let state = self.turn_state(turn_id);
+                    state.dictation = match (state.dictation, used_dictation) {
+                        (TurnDictation::Known(true), _) | (_, Some(true)) => {
+                            TurnDictation::Known(true)
+                        }
+                        (TurnDictation::Unknown, _) | (_, None) => TurnDictation::Unknown,
+                        (_, Some(false)) => TurnDictation::Known(false),
+                    };
                 }
                 CustomAnalyticsFact::ImagePreparation(input) => {
                     self.ingest_image_preparation(*input);
@@ -1057,7 +1095,7 @@ impl AnalyticsReducer {
                 self.record_tool_event(
                     &thread_id,
                     &turn_id,
-                    turn_metadata.root_turn_id(),
+                    Some(turn_metadata.as_ref()),
                     event,
                     ToolEventEmission::AwaitResponse,
                     out,
@@ -1134,7 +1172,7 @@ impl AnalyticsReducer {
         self.record_tool_event(
             &thread_id,
             &turn_id,
-            turn_metadata.root_turn_id(),
+            Some(turn_metadata.as_ref()),
             event,
             ToolEventEmission::AwaitResponse,
             out,
@@ -1193,7 +1231,7 @@ impl AnalyticsReducer {
         &mut self,
         thread_id: &str,
         turn_id: &str,
-        root_turn_id: Option<String>,
+        turn_metadata: Option<&dyn TurnAnalyticsMetadata>,
         mut event: TrackEventRequest,
         emission: ToolEventEmission,
         out: &mut Vec<TrackEventRequest>,
@@ -1202,7 +1240,8 @@ impl AnalyticsReducer {
             out.push(event);
             return;
         };
-        base.root_turn_id = root_turn_id;
+        base.root_turn_id = turn_metadata.and_then(TurnAnalyticsMetadata::root_turn_id);
+        base.turn_trigger = turn_metadata.and_then(TurnAnalyticsMetadata::turn_trigger);
         let state = self
             .tool_response_states
             .entry((thread_id.to_string(), turn_id.to_string()))
@@ -1315,6 +1354,56 @@ impl AnalyticsReducer {
                 subagent_thread_started_event_request(input),
             ));
         }
+        self.flush_pending_mcp_runtime_refreshes(out);
+    }
+
+    fn ingest_mcp_runtime_refresh(
+        &mut self,
+        input: McpRuntimeRefreshEvent,
+        out: &mut Vec<TrackEventRequest>,
+    ) {
+        if let Some(event) = self.mcp_runtime_refresh_request(&input) {
+            out.push(event);
+            return;
+        }
+        if self.pending_mcp_runtime_refreshes.len() >= MAX_PENDING_MCP_RUNTIME_REFRESHES {
+            self.pending_mcp_runtime_refreshes.pop_front();
+        }
+        self.pending_mcp_runtime_refreshes.push_back(input);
+    }
+
+    fn flush_pending_mcp_runtime_refreshes(&mut self, out: &mut Vec<TrackEventRequest>) {
+        let pending = std::mem::take(&mut self.pending_mcp_runtime_refreshes);
+        for input in pending {
+            if let Some(event) = self.mcp_runtime_refresh_request(&input) {
+                out.push(event);
+            } else {
+                self.pending_mcp_runtime_refreshes.push_back(input);
+            }
+        }
+    }
+
+    fn mcp_runtime_refresh_request(
+        &self,
+        input: &McpRuntimeRefreshEvent,
+    ) -> Option<TrackEventRequest> {
+        let (connection, thread, metadata) = self.thread_context(&input.thread_id).ok()?;
+        Some(TrackEventRequest::McpRuntimeRefresh(Box::new(
+            McpRuntimeRefreshEventRequest {
+                event_type: "codex_mcp_runtime_refresh_event",
+                event_params: McpRuntimeRefreshEventParams {
+                    thread_id: input.thread_id.clone(),
+                    session_id: metadata.session_id.clone(),
+                    app_server_client: thread.app_server_client(connection),
+                    runtime: connection.runtime.clone(),
+                    reasons: input.reasons.clone(),
+                    occurred_at_ms: input.occurred_at_ms,
+                    thread_source: metadata.thread_source.clone(),
+                    subagent_source: metadata.subagent_source.clone(),
+                    parent_thread_id: metadata.parent_thread_id.clone(),
+                },
+            },
+        )))
     }
 
     fn ingest_guardian_review(
@@ -1490,12 +1579,14 @@ impl AnalyticsReducer {
                     (skill_id, skill_scope)
                 }
             };
+            let turn = tracking.turn_metadata.as_deref();
             out.push(TrackEventRequest::SkillInvocation(
                 SkillInvocationEventRequest {
                     event_type: "skill_invocation",
                     skill_id,
                     skill_name: invocation.skill_name.clone(),
                     event_params: SkillInvocationEventParams {
+                        turn_trigger: turn.and_then(TurnAnalyticsMetadata::turn_trigger),
                         thread_id: Some(tracking.thread_id.clone()),
                         turn_id: Some(tracking.turn_id.clone()),
                         voice_session_id: self
@@ -1582,8 +1673,8 @@ impl AnalyticsReducer {
     ) {
         let PluginStateChangedInput { plugin, state } = input;
         let event = CodexPluginEventRequest {
-            event_type: plugin_state_event_type(state),
-            event_params: codex_plugin_metadata(plugin),
+            event_type: plugin_state_event_type(&state),
+            event_params: plugin.into(),
         };
         out.push(match state {
             PluginState::Installed => TrackEventRequest::PluginInstalled(event),
@@ -1608,7 +1699,7 @@ impl AnalyticsReducer {
             CodexPluginInstallFailedEventRequest {
                 event_type: "codex_plugin_install_failed",
                 event_params: CodexPluginInstallFailedMetadata {
-                    plugin: codex_plugin_metadata(plugin),
+                    plugin: plugin.into(),
                     source,
                     error_type,
                     sub_error_type,
@@ -1744,7 +1835,8 @@ impl AnalyticsReducer {
             ServerRequest::CommandExecutionRequestApproval { request_id, params } => {
                 let is_stdin_review = match params.kind {
                     CommandExecutionApprovalKind::WriteStdin => true,
-                    CommandExecutionApprovalKind::Command => false,
+                    CommandExecutionApprovalKind::Command
+                    | CommandExecutionApprovalKind::HumanCommand => false,
                 };
                 let is_network_access_review = params.network_approval_context.is_some();
                 let requested_network_access = is_network_access_review
@@ -1761,7 +1853,9 @@ impl AnalyticsReducer {
                 let requested_additional_permissions = params.additional_permissions.is_some();
                 let trigger = if is_stdin_review {
                     ReviewTrigger::Initial
-                } else if params.approval_id.is_some() {
+                } else if params.kind != CommandExecutionApprovalKind::HumanCommand
+                    && params.approval_id.is_some()
+                {
                     ReviewTrigger::ExecveIntercept
                 } else if requested_network_access {
                     ReviewTrigger::NetworkPolicyDenial
@@ -2118,11 +2212,11 @@ impl AnalyticsReducer {
                         .get(&(notification.thread_id.clone(), notification.turn_id.clone())),
                     self.code_mode_cells.get(&notification.thread_id),
                 );
-                let root_turn_id = self
+                let turn_metadata = self
                     .turns
                     .get(&notification.turn_id)
                     .and_then(|turn| turn.resolved_config.as_ref())
-                    .and_then(|config| config.turn_metadata.root_turn_id());
+                    .map(|config| config.turn_metadata.as_ref());
                 out.push(TrackEventRequest::CuaToolCallStarted(
                     CodexCuaToolCallStartedEventRequest {
                         event_type: "codex_cua_tool_call_started",
@@ -2130,7 +2224,10 @@ impl AnalyticsReducer {
                             thread_id: notification.thread_id,
                             session_id: thread_metadata.session_id.clone(),
                             turn_id: notification.turn_id,
-                            root_turn_id,
+                            root_turn_id: turn_metadata
+                                .and_then(TurnAnalyticsMetadata::root_turn_id),
+                            turn_trigger: turn_metadata
+                                .and_then(TurnAnalyticsMetadata::turn_trigger),
                             item_id: item_id.to_string(),
                             cell_id: attribution.cell_id,
                             parent_call_id: attribution.parent_call_id,
@@ -2246,11 +2343,11 @@ impl AnalyticsReducer {
                             .get(&notification.turn_id)
                             .and_then(|turn| turn.voice_session_id.clone());
                     }
-                    let root_turn_id = self
+                    let turn_metadata = self
                         .turns
                         .get(&notification.turn_id)
                         .and_then(|turn| turn.resolved_config.as_ref())
-                        .and_then(|config| config.turn_metadata.root_turn_id());
+                        .map(|config| Arc::clone(&config.turn_metadata));
                     // Fast collaborator tools can complete before their sampling response.
                     // Keep the event until that response can supply its originating ID.
                     let emission = if matches!(
@@ -2264,7 +2361,7 @@ impl AnalyticsReducer {
                     self.record_tool_event(
                         &notification.thread_id,
                         &notification.turn_id,
-                        root_turn_id,
+                        turn_metadata.as_deref(),
                         event,
                         emission,
                         out,
@@ -2444,11 +2541,12 @@ impl AnalyticsReducer {
         out: &mut Vec<TrackEventRequest>,
     ) {
         let session_source: SessionSource = thread.source.into();
-        let is_worktree =
-            codex_git_utils::repository_identity(thread.cwd.as_path()).and_then(|_| {
-                codex_git_utils::get_git_repo_root(thread.cwd.canonicalize().ok()?.as_path())
-                    .map(|root| root.join(".git").is_file())
-            });
+        let is_worktree = thread.cwd.to_inferred_path_uri().and_then(|cwd| {
+            let cwd = cwd.to_abs_path().ok()?;
+            codex_git_utils::repository_identity(cwd.as_path())?;
+            codex_git_utils::get_git_repo_root(cwd.canonicalize().ok()?.as_path())
+                .map(|root| root.join(".git").is_file())
+        });
         let session_id = thread.session_id;
         let thread_id = thread.id;
         let parent_thread_id = thread.parent_thread_id;
@@ -2490,6 +2588,7 @@ impl AnalyticsReducer {
                 },
             },
         ));
+        self.flush_pending_mcp_runtime_refreshes(out);
     }
 
     fn ingest_compaction(&mut self, input: CodexCompactionEvent, out: &mut Vec<TrackEventRequest>) {
@@ -2854,39 +2953,39 @@ impl AnalyticsReducer {
         thread.connection_id
     }
 
-    fn thread_connection_or_warn(
-        &self,
-        drop_site: AnalyticsDropSite<'_>,
-    ) -> Option<&ConnectionState> {
-        let Some(connection_id) = self.thread_connection_id(drop_site.thread_id) else {
-            warn_missing_analytics_context(&drop_site, MissingAnalyticsContext::ThreadConnection);
-            return None;
-        };
-        let Some(connection_state) = self.connections.get(&connection_id) else {
-            warn_missing_analytics_context(
-                &drop_site,
-                MissingAnalyticsContext::Connection { connection_id },
-            );
-            return None;
-        };
-        Some(connection_state)
-    }
-
     fn thread_context_or_warn(
         &self,
         drop_site: AnalyticsDropSite<'_>,
-    ) -> Option<(
-        &ConnectionState,
-        &ThreadAnalyticsState,
-        &ThreadMetadataState,
-    )> {
-        let connection_state = self.thread_connection_or_warn(drop_site)?;
-        let thread_state = self.threads.get(drop_site.thread_id)?;
-        let Some(thread_metadata) = thread_state.metadata.as_ref() else {
-            warn_missing_analytics_context(&drop_site, MissingAnalyticsContext::ThreadMetadata);
-            return None;
-        };
-        Some((connection_state, thread_state, thread_metadata))
+    ) -> Option<ThreadContext<'_>> {
+        match self.thread_context(drop_site.thread_id) {
+            Ok(context) => Some(context),
+            Err(missing) => {
+                warn_missing_analytics_context(&drop_site, missing);
+                None
+            }
+        }
+    }
+
+    fn thread_context(
+        &self,
+        thread_id: &str,
+    ) -> Result<ThreadContext<'_>, MissingAnalyticsContext> {
+        let connection_id = self
+            .thread_connection_id(thread_id)
+            .ok_or(MissingAnalyticsContext::ThreadConnection)?;
+        let connection = self
+            .connections
+            .get(&connection_id)
+            .ok_or(MissingAnalyticsContext::Connection { connection_id })?;
+        let thread = self
+            .threads
+            .get(thread_id)
+            .ok_or(MissingAnalyticsContext::ThreadConnection)?;
+        let metadata = thread
+            .metadata
+            .as_ref()
+            .ok_or(MissingAnalyticsContext::ThreadMetadata)?;
+        Ok((connection, thread, metadata))
     }
 }
 
@@ -3467,6 +3566,7 @@ fn tool_item_base(
         thread_id: thread_id.to_string(),
         session_id: thread_metadata.session_id.clone(),
         turn_id: turn_id.to_string(),
+        turn_trigger: None,
         root_turn_id: None,
         item_id,
         cell_id: None,
@@ -3972,6 +4072,37 @@ fn codex_turn_event_params(
     } = profile;
     let token_usage = turn_state.token_usage.clone();
     let codex_error = turn_state.codex_error.as_ref();
+    let codex_error_subreason = match (
+        completed.status,
+        &completed.turn_error,
+        codex_error.and_then(|error| error.subreason),
+    ) {
+        (
+            Some(TurnStatus::Failed),
+            Some(CodexErrorInfo::HttpConnectionFailed {
+                http_status_code: Some(403),
+            }),
+            Some(reason @ CodexErrorSubreason::RequestAuthorizationDenied),
+        )
+        | (
+            Some(TurnStatus::Failed),
+            Some(CodexErrorInfo::ModelNotFound),
+            Some(reason @ CodexErrorSubreason::ModelNotInAccessibleCatalog),
+        )
+        | (
+            Some(TurnStatus::Failed),
+            Some(CodexErrorInfo::Other),
+            Some(reason @ CodexErrorSubreason::UnsupportedValue),
+        )
+        | (
+            Some(TurnStatus::Failed),
+            Some(CodexErrorInfo::ResponseTooManyFailedAttempts {
+                http_status_code: Some(429),
+            }),
+            Some(reason @ CodexErrorSubreason::RouteRateLimitExceeded),
+        ) => Some(reason),
+        _ => None,
+    };
     CodexTurnEventParams {
         critical_path: critical_path.into(),
         thread_id,
@@ -4017,9 +4148,14 @@ fn codex_turn_event_params(
             .explicit_client_interrupt_requested_at_ms,
         turn_error: completed.turn_error,
         codex_error_kind: codex_error.map(|error| error.kind),
+        codex_error_subreason,
         codex_error_http_status_code: codex_error.and_then(|error| error.http_status_code),
         usage_limit_window_minutes: codex_error.and_then(|error| error.usage_limit_window_minutes),
         steer_count: Some(turn_state.steer_count),
+        used_dictation: match turn_state.dictation {
+            TurnDictation::Known(value) => Some(value),
+            TurnDictation::NoUserInput | TurnDictation::Unknown => None,
+        },
         total_tool_call_count: Some(turn_state.tool_counts.total),
         shell_command_count: Some(turn_state.tool_counts.shell_command),
         file_change_count: Some(turn_state.tool_counts.file_change),
@@ -4255,6 +4391,7 @@ mod tests {
                         ThreadItemPayload::McpToolCall {
                             id: keys[2].item_id.clone(),
                             server: "server".to_string(),
+                            environment_id: None,
                             tool: "tool".to_string(),
                             status: McpToolCallStatus::Failed,
                             arguments: serde_json::json!({}),
