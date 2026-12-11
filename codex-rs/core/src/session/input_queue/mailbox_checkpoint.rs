@@ -66,8 +66,12 @@ impl InputQueue {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if persisted.is_ok() {
             for mail in pending.drain(..mail.len()) {
-                if let Some(delivery) = mail.communication.delivery {
-                    delivery.consumed(thread_id);
+                if let Some(write) = mail
+                    .communication
+                    .delivery
+                    .and_then(|delivery| delivery.consumed(thread_id))
+                {
+                    write.confirm();
                 }
             }
         } else if retained_admission.is_none() {

@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Maps conversation requests onto native Cloud operations.
 
 use super::PreflightRejection;
@@ -231,6 +232,8 @@ impl Requests {
                     .into_iter()
                     .filter_map(|entry| {
                         Some(protocol::ThreadItemEntry {
+                            started_at_ordinal: None,
+                            is_complete: None,
                             turn_id: entry.turn_id,
                             item: events::item_summary(entry.summary?)?,
                             output_deferred: false,

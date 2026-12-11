@@ -842,7 +842,6 @@ fn frameless_config() -> RealtimeSessionConfig {
         event_parser: RealtimeEventParser::FramelessBidi,
         session_mode: RealtimeSessionMode::Conversational,
         output_modality: RealtimeOutputModality::Audio,
-        voice: RealtimeVoice::Marin,
     }
 }
 

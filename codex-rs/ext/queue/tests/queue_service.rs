@@ -584,7 +584,12 @@ async fn a_durable_input_stop_prevents_queued_dispatch_and_row_replay() -> anyho
     }
     assert_eq!(
         service.list(thread_id).await?,
-        vec![codex_queue_extension::QueuedItem { id: row.id, input }]
+        vec![codex_queue_extension::QueuedItem {
+            id: row.id,
+            input,
+            responsesapi_client_metadata: None,
+            client_turn_id: None,
+        }]
     );
     assert!(response.requests().is_empty());
     Ok(())

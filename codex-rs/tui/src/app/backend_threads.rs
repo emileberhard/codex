@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Retained state for TUI conversations.
 use super::*;
 use crate::backend_id::BackendId;
@@ -210,7 +211,7 @@ pub(super) struct BackendThreads {
     pub(super) abandoned_side_threads: HashSet<ThreadId>,
     pub(super) pending_realtime_speech_replay: HashMap<ThreadId, Vec<(String, ThreadItemPayload)>>,
     pub(super) pending_realtime_transcript_replay:
-        HashMap<ThreadId, VecDeque<crate::chatwidget::RealtimeTranscriptRecord>>,
+        HashMap<ThreadId, crate::chatwidget::RealtimeTranscriptReplay>,
     pub(super) realtime_replay_order: VecDeque<ThreadId>,
     pub(super) background_voice_error: Option<(ThreadId, String)>,
     pub(super) temporary_structured_requests: HashMap<

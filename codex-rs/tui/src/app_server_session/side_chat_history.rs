@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Discovers local side chats from their own rollouts and reads titles and prompts from child history.
 
 use super::*;
@@ -178,6 +179,7 @@ impl AppServerSession {
             model_providers: Some(Vec::new()),
             sort_direction: Some(SortDirection::Asc),
             use_state_db_only: true,
+            include_completion_times: None,
             cursor: None,
             limit: None,
             sort_key: None,

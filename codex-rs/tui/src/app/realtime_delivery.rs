@@ -315,7 +315,7 @@ impl BackendThreads {
             } else {
                 widget.take_realtime_transcript_cells_for_replay()
             };
-            if !cells.is_empty() {
+            if !cells.records.is_empty() {
                 self.note_realtime_replay_thread(thread_id);
                 let pending = self
                     .pending_realtime_transcript_replay
@@ -378,7 +378,7 @@ impl App {
             .pending_realtime_transcript_replay
             .remove(&thread_id)
         {
-            cells.retain(|record| {
+            cells.records.retain(|record| {
                 if !record.complete {
                     return true;
                 }

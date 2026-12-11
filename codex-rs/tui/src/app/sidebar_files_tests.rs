@@ -1,4 +1,5 @@
 #![cfg(test)]
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 
 use super::*;
 use crate::app::owned_transcript::tests::buffer_text;
@@ -550,6 +551,8 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
     use codex_protocol::models::MessagePhase;
 
     let entry = |payload| ThreadItemEntry {
+        started_at_ordinal: None,
+        is_complete: None,
         turn_id: "turn".into(),
         item: ThreadItem::untimed(payload),
         output_deferred: false,

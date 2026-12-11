@@ -883,9 +883,13 @@ async fn replay_reconciles_only_matching_voice_captions_one_for_one() {
         before_turn_id: None,
     })
     .collect();
-    app.threads
-        .pending_realtime_transcript_replay
-        .insert(source, records);
+    app.threads.pending_realtime_transcript_replay.insert(
+        source,
+        crate::chatwidget::RealtimeTranscriptReplay {
+            records,
+            assistant_output: Default::default(),
+        },
+    );
     let voice = Turn {
         id: "voice-turn".into(),
         client_turn_id: None,
@@ -1266,7 +1270,7 @@ async fn switching_after_voice_ends_keeps_the_caption_for_display_and_replay() {
     app.select_loaded_view(key);
 
     assert_eq!(
-        app.threads.pending_realtime_transcript_replay[&parent][0].text,
+        app.threads.pending_realtime_transcript_replay[&parent].records[0].text,
         "spoken complete"
     );
     let peer = app.view_for_thread_mut(parent).unwrap();
@@ -2373,9 +2377,9 @@ async fn provider_error_inactive_replay_absorbs_late_final_and_keeps_new_identic
             },
         ),
     ] {
-        app.retain_inactive_realtime_transcript(thread_id, &notification);
+        app.threads.retain_inactive_realtime_transcript(thread_id, &notification);
     }
-    let records = &app.pending_realtime_transcript_replay[&thread_id].records;
+    let records = &app.threads.pending_realtime_transcript_replay[&thread_id].records;
     assert_eq!(records.len(), 2);
     assert!(
         records
@@ -2406,13 +2410,13 @@ async fn provider_error_inactive_policy_survives_record_eviction_and_fresh_start
             text: text.into(),
         })
     };
-    app.retain_inactive_realtime_transcript(thread_id, &delta("old"));
-    app.pending_realtime_transcript_replay
+    app.threads.retain_inactive_realtime_transcript(thread_id, &delta("old"));
+    app.threads.pending_realtime_transcript_replay
         .get_mut(&thread_id)
         .unwrap()
         .records
         .clear();
-    app.retain_inactive_realtime_transcript(
+    app.threads.retain_inactive_realtime_transcript(
         thread_id,
         &ServerNotification::ThreadRealtimeError(
             codex_app_server_protocol::ThreadRealtimeErrorNotification {
@@ -2423,19 +2427,19 @@ async fn provider_error_inactive_policy_survives_record_eviction_and_fresh_start
             },
         ),
     );
-    app.retain_inactive_realtime_transcript(thread_id, &delta("new"));
-    app.retain_inactive_realtime_transcript(thread_id, &done("old"));
-    app.retain_inactive_realtime_transcript(thread_id, &done("new"));
-    let records = &app.pending_realtime_transcript_replay[&thread_id].records;
+    app.threads.retain_inactive_realtime_transcript(thread_id, &delta("new"));
+    app.threads.retain_inactive_realtime_transcript(thread_id, &done("old"));
+    app.threads.retain_inactive_realtime_transcript(thread_id, &done("new"));
+    let records = &app.threads.pending_realtime_transcript_replay[&thread_id].records;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].text, "new");
     assert!(records[0].complete);
     for _ in 0..35 {
-        app.retain_inactive_realtime_transcript(thread_id, &delta("new"));
-        app.retain_inactive_realtime_transcript(thread_id, &done("uncorrelated final"));
+        app.threads.retain_inactive_realtime_transcript(thread_id, &delta("new"));
+        app.threads.retain_inactive_realtime_transcript(thread_id, &done("uncorrelated final"));
     }
-    app.retain_inactive_realtime_transcript(thread_id, &delta("old session partial"));
-    app.retain_inactive_realtime_transcript(
+    app.threads.retain_inactive_realtime_transcript(thread_id, &delta("old session partial"));
+    app.threads.retain_inactive_realtime_transcript(
         thread_id,
         &ServerNotification::ThreadRealtimeStarted(
             codex_app_server_protocol::ThreadRealtimeStartedNotification {
@@ -2445,13 +2449,13 @@ async fn provider_error_inactive_policy_survives_record_eviction_and_fresh_start
             },
         ),
     );
-    app.retain_inactive_realtime_transcript(thread_id, &delta("fresh delta"));
-    app.retain_inactive_realtime_transcript(thread_id, &done("fresh delta"));
-    let records = &app.pending_realtime_transcript_replay[&thread_id].records;
+    app.threads.retain_inactive_realtime_transcript(thread_id, &delta("fresh delta"));
+    app.threads.retain_inactive_realtime_transcript(thread_id, &done("fresh delta"));
+    let records = &app.threads.pending_realtime_transcript_replay[&thread_id].records;
     assert_eq!(records[records.len() - 2].text, "old session partial");
     assert_eq!(records[records.len() - 1].text, "fresh delta");
-    app.retain_inactive_realtime_transcript(thread_id, &delta("interrupted again"));
-    app.retain_inactive_realtime_transcript(
+    app.threads.retain_inactive_realtime_transcript(thread_id, &delta("interrupted again"));
+    app.threads.retain_inactive_realtime_transcript(
         thread_id,
         &ServerNotification::ThreadRealtimeError(
             codex_app_server_protocol::ThreadRealtimeErrorNotification {
@@ -2463,6 +2467,7 @@ async fn provider_error_inactive_policy_survives_record_eviction_and_fresh_start
         ),
     );
     let mut replay = app
+        .threads
         .pending_realtime_transcript_replay
         .remove(&thread_id)
         .unwrap();

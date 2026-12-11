@@ -501,7 +501,7 @@ async fn session_lock_during_retry_cleanup_keeps_the_microphone_off() {
         AppEvent::RealtimeSessionLockStopped { .. }
     ) {}
     // The close response can overtake dispatch of the queued session-lock event.
-    chat.on_realtime_conversation_closed(Some("requested".into()));
+    chat.on_realtime_conversation_closed(Some("requested".into()), false);
     chat.stop_if_session_locked();
     assert_eq!(
         (

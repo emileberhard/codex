@@ -130,6 +130,29 @@ async fn residency_slot_reservation_unloads_oldest_idle_v2_agent() {
         },
         Ok(_) => panic!("expected evicted thread to be missing"),
     }
+    let retained = first
+        .thread
+        .session
+        .services
+        .thread_store
+        .load_latest_model_context(codex_thread_store::LoadThreadHistoryParams {
+            thread_id: first.thread_id,
+            include_archived: false,
+        })
+        .await
+        .expect("durable mail after eviction")
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            codex_history::RolloutItem::InterAgentCommunication(mail) => Some(mail.content),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let expected = std::iter::once(communication)
+        .chain(injected)
+        .map(|mail| mail.content)
+        .collect::<Vec<_>>();
+    assert_eq!(retained, expected);
     let second = spawn_v2_subagent(&control, &state, config, root.thread_id, second_slot).await;
 
     assert!(manager.get_thread(root.thread_id).await.is_ok());

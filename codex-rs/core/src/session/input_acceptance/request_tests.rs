@@ -71,3 +71,39 @@ fn durable_request_recovers_user_identity_and_metadata_patch() {
         Some(HashMap::from([("new".into(), "added".into())]))
     );
 }
+
+#[test]
+fn resolved_input_projects_back_to_the_submitted_client_form() {
+    use codex_protocol::user_input::UserInput;
+    let submitted = vec![
+        UserInput::Text {
+            text: "accepted before the upgrade".into(),
+            text_elements: Vec::new(),
+        },
+        UserInput::LocalImage {
+            path: "/nonexistent/remotecoder/attachment.png".into(),
+            detail: None,
+        },
+        UserInput::LocalAudio {
+            path: "/nonexistent/remotecoder/dictation.wav".into(),
+        },
+        UserInput::Skill {
+            name: "review".into(),
+            path: "/skills/review/SKILL.md".into(),
+        },
+        UserInput::Mention {
+            name: "repo".into(),
+            path: "app://repo".into(),
+        },
+    ];
+    let projected = submitted
+        .iter()
+        .cloned()
+        .map(codex_user_input::ResolvedUserInput::from_client)
+        .map(|input| input.to_user_input())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        serde_json::to_value(projected).unwrap(),
+        serde_json::to_value(submitted).unwrap()
+    );
+}

@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 #[path = "archived_thread_tests.rs"]
 mod archived_thread_tests;
 
@@ -3097,6 +3098,8 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
                         turn.items_view = TurnItemsView::NotLoaded;
                         history_items.extend(turn.items.drain(..).rev().map(|item| {
                             ThreadItemEntry {
+                                started_at_ordinal: None,
+                                is_complete: None,
                                 turn_id: turn.id.clone(),
                                 output_deferred: false,
                                 started_at_ms: item.started_at_ms,
