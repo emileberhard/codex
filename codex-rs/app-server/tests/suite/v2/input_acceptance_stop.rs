@@ -129,6 +129,7 @@ async fn explicit_persistence_preserves_an_empty_thread_before_input() -> Result
     let stored = std::fs::read_to_string(path)?;
     assert!(stored.contains(&thread.id));
     assert!(!stored.contains("user_message"));
+    assert!(stored.contains("\"thread_settings_applied\""));
     assert!(app.shutdown_gracefully().await?.success());
     let mut app = TestAppServer::builder()
         .with_codex_home(home.path())

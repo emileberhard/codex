@@ -219,7 +219,6 @@ async fn observation_cursor_freezes_item_versions_across_pages() {
 }
 
 #[tokio::test]
-#[ignore = "RemoteCoder materializes the full selected lineage before paging; see REMOTECODER_MODIFICATIONS.md"]
 async fn newest_indexed_pages_do_not_read_unused_ancestors() {
     let (home, store, child_id) = store_with_mode(ThreadHistoryMode::Paginated).await;
     let parent_id = ThreadId::default();
@@ -297,7 +296,6 @@ async fn newest_indexed_pages_do_not_read_unused_ancestors() {
 }
 
 #[tokio::test]
-#[ignore = "RemoteCoder materializes the full selected lineage before paging; see REMOTECODER_MODIFICATIONS.md"]
 async fn descending_pages_stop_in_the_parent_even_when_resuming_there() {
     let (home, store, child) = store_with_mode(ThreadHistoryMode::Paginated).await;
     let root = ThreadId::default();

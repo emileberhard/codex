@@ -23,6 +23,9 @@ impl ThreadRequestProcessor {
                 "failed to checkpoint thread initialization: {error}"
             ))
         })?;
+        thread.checkpoint_thread_settings().await.map_err(|error| {
+            internal_error(format!("failed to checkpoint thread settings: {error}"))
+        })?;
         self.thread_store
             .persist_thread_durable(thread_id)
             .await

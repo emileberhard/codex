@@ -315,7 +315,11 @@ impl Session {
                     AcceptanceHistoryState::Unsupported;
                 return Ok(false);
             }
-            Err(codex_thread_store::ThreadStoreError::ThreadNotFound { .. }) => Vec::new(),
+            Err(codex_thread_store::ThreadStoreError::ThreadNotFound { .. })
+                if self.input_queue.acceptances.lock().await.entries.is_empty() =>
+            {
+                Vec::new()
+            }
             Err(error) => return Err(CodexErr::Fatal(error.to_string())),
         };
         let mut entries = HashMap::new();

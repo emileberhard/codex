@@ -46,6 +46,8 @@ bindings before execution. The experimental `thread/input/acceptance/read`
 reports positive custody and lifecycle evidence; absence is not proof of failed
 submission. `thread/input/stop` commits an input-ID fence before acknowledging,
 including when the input has not yet been accepted or the thread is unloaded.
+`thread/persist` checkpoints the thread's current settings with the empty
+rollout, so a thread persisted before its first input resumes with them.
 A successful null response can also prove that the durable identified-input
 ledger is permanently full, so the absent ID can never be accepted. Queue replay
 and history replacement retain those fences and the full ledger. Planned
@@ -53,7 +55,10 @@ suspension preserves exact restart authority instead of turning interruption int
 `daemon/toolContext` resolves current local tool descendants from PID and process
 birth identity, without treating provider environment variables as authority.
 
-Paginated reads materialize the current rollout and every selected ancestor before paging, so imported ancestors and flushed but unprojected records are read rather than silently missing. Two upstream tests that expect newest pages to skip unread ancestors are ignored, and one upstream metadata-position assertion expects the read to project flushed records.
+Paginated reads project the current rollout before paging and materialize imported
+ancestor prefixes when the pager reaches them. Pages satisfied by newer segments
+remain available without opening unrelated ancestors. Turn metadata counts only
+completed items and uses the completion ordinal to exclude the final answer.
 
 Native agent mail for an unloaded recipient, including a child's result for an
 evicted parent, is committed to the recipient's rollout as pending
@@ -64,10 +69,15 @@ upstream's path, which replies when the turn ends or reports no active turn. The
 durable accepted-turn stop applies only to accepted turns that are neither
 running nor ended.
 `thread.extra.serviceTier` reports the thread's selected service tier on every
-response and list row, so an intent the current model cannot use survives a
-model switch. Top-level `serviceTier` keeps upstream's effective tier.
+response and list row, including an intent the current model cannot use until
+upstream's catalog normalization resets it. Top-level `serviceTier` keeps
+upstream's effective tier.
 Durable input acceptances omit unset turn-start options, so an acceptance written
 by an older runtime keeps its fingerprint across an upgrade.
+Request copies of model-owned instructions replace upstream's file-link guidance
+with absolute `file:///` Markdown links; persisted and caller-authored
+instructions are unchanged. Context snapshots recognize the rewritten bundled
+prompts as model instructions.
 
 - `.gitignore.license`
 - `.gitignore`
@@ -204,6 +214,7 @@ by an older runtime keeps its fingerprint across an upgrade.
 - `codex-rs/app-server/src/thread_observation/text_tests.rs`
 - `codex-rs/app-server/src/thread_state.rs`
 - `codex-rs/app-server/src/turn_metadata/cache_tests.rs`
+- `codex-rs/app-server/src/turn_metadata/worker.rs`
 - `codex-rs/app-server/src/user_verification_auth.rs`
 - `codex-rs/app-server/src/user_verification_test_support.rs`
 - `codex-rs/app-server/tests/common/test_app_server.rs`
@@ -227,6 +238,7 @@ by an older runtime keeps its fingerprint across an upgrade.
 - `codex-rs/app-server/tests/suite/v2/thread_fork_through_item_tests.rs`
 - `codex-rs/app-server/tests/suite/v2/thread_list.rs`
 - `codex-rs/app-server/tests/suite/v2/thread_metadata_update.rs`
+- `codex-rs/app-server/tests/suite/v2/thread_queue.rs`
 - `codex-rs/app-server/tests/suite/v2/thread_read.rs`
 - `codex-rs/app-server/tests/suite/v2/thread_resume.rs`
 - `codex-rs/app-server/tests/suite/v2/thread_start.rs`
@@ -331,7 +343,9 @@ by an older runtime keeps its fingerprint across an upgrade.
 - `codex-rs/core/src/unified_exec/process.rs`
 - `codex-rs/core/src/unified_exec/process_manager.rs`
 - `codex-rs/core/src/unified_exec/process_manager_tests.rs`
+- `codex-rs/core/tests/common/context_snapshot/normalize.rs`
 - `codex-rs/core/tests/suite/abort_tasks.rs`
+- `codex-rs/core/tests/suite/agent_eviction_tests.rs`
 - `codex-rs/core/tests/suite/agent_execution.rs`
 - `codex-rs/core/tests/suite/agent_mailbox.rs`
 - `codex-rs/core/tests/suite/host_turn_admission.rs`
@@ -429,6 +443,7 @@ by an older runtime keeps its fingerprint across an upgrade.
 - `codex-rs/thread-store/src/local/thread_history/read_tests.rs`
 - `codex-rs/thread-store/src/local/thread_history/realtime_stream.rs`
 - `codex-rs/thread-store/src/local/thread_history/segment_paging.rs`
+- `codex-rs/thread-store/src/local/thread_history/turn_sources.rs`
 - `codex-rs/thread-store/src/local/thread_history_materialization.rs`
 - `codex-rs/thread-store/src/local/thread_history_materialization_pipeline.rs`
 - `codex-rs/thread-store/src/local/thread_history_materialization_tests.rs`

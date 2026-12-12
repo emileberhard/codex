@@ -481,10 +481,9 @@ impl RealtimeHistoryState {
         role: RealtimeTranscriptRole,
         done: &RealtimeTranscriptDone,
     ) -> Option<RealtimeTranscriptStream> {
+        let deltas_only = role == RealtimeTranscriptRole::Assistant && self.assistant_deltas_only;
         let Some(mut segment) = self.active_segments.take(role) else {
-            if done.text.is_empty()
-                || (role == RealtimeTranscriptRole::Assistant && self.assistant_deltas_only)
-            {
+            if done.text.is_empty() || deltas_only {
                 return None;
             }
             let stream = self.add_delta(
@@ -504,7 +503,7 @@ impl RealtimeHistoryState {
             .text
             .strip_prefix(&segment.sealed_prefix)
             .and_then(|tail| tail.strip_prefix(&segment.text))
-            .filter(|suffix| !suffix.is_empty())
+            .filter(|suffix| !deltas_only && !suffix.is_empty())
             .map(str::to_owned);
         let stream = suffix.map(|delta| {
             let started_item = segment.text.is_empty().then(|| {

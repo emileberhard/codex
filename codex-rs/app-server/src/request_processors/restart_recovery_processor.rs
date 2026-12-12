@@ -24,21 +24,24 @@ impl ThreadRequestProcessor {
             Ok(thread) => thread,
             Err(_) => {
                 let already_suspended = self
-                    .thread_turns_list_response_inner(
-                        ThreadTurnsListParams {
-                            thread_id: params.thread_id,
-                            cursor: None,
-                            limit: Some(1),
-                            sort_direction: Some(SortDirection::Desc),
-                            items_view: Some(TurnItemsView::Summary),
-                        },
-                        /*experimental_api_enabled*/ false,
-                    )
-                    .await?
-                    .data
+                    .thread_store
+                    .list_turns(StoreListTurnsParams {
+                        thread_id,
+                        include_archived: true,
+                        cursor: None,
+                        page_size: 1,
+                        sort_direction: StoreSortDirection::Desc,
+                        items_view: StoredTurnItemsView::NotLoaded,
+                    })
+                    .await
+                    .map_err(|error| {
+                        internal_error(format!("failed to read suspended turn: {error}"))
+                    })?
+                    .turns
                     .into_iter()
                     .any(|turn| {
-                        turn.turn.id == params.turn_id && turn.turn.status == TurnStatus::InProgress
+                        turn.turn_id == params.turn_id
+                            && turn.status == StoredTurnStatus::InProgress
                     });
                 return Ok(ThreadRestartSuspendResponse {
                     outcome: if already_suspended {
@@ -227,7 +230,13 @@ impl ThreadRequestProcessor {
             .loaded_thread_for_restart_recovery(thread_id)
             .await
         {
-            Ok(thread) => (thread, ThreadSettingsOverrides::default(), None),
+            Ok(thread) => {
+                self.config_manager
+                    .check_thread_model_provider(thread.thread().config().await.as_ref())
+                    .await
+                    .map_err(|error| config_load_error(&error))?;
+                (thread, ThreadSettingsOverrides::default(), None)
+            }
             Err(_) => {
                 let stored_thread = self
                     .read_stored_thread_for_resume(

@@ -2326,7 +2326,7 @@ async fn cold_resume_retains_fast_intent_when_current_model_does_not_support_it(
             .await?;
         let start_id = mcp
             .send_thread_start_request_with_auto_env(ThreadStartParams {
-                model: Some("gpt-5.4".to_string()),
+                model: Some("gpt-5.5".to_string()),
                 service_tier: Some(Some("priority".to_string())),
                 ..Default::default()
             })
@@ -2411,7 +2411,7 @@ async fn cold_resume_retains_fast_intent_when_current_model_does_not_support_it(
     let update_id = mcp
         .send_thread_settings_update_request(ThreadSettingsUpdateParams {
             thread_id: thread_id.clone(),
-            model: Some("gpt-5.4".to_string()),
+            model: Some("gpt-5.5".to_string()),
             ..Default::default()
         })
         .await?;
@@ -2503,7 +2503,7 @@ async fn owned_off_tier_survives_priority_host_config_on_resume_and_fork() -> Re
 
     let start_id = mcp
         .send_thread_start_request_with_auto_env(ThreadStartParams {
-            model: Some("gpt-5.4".to_string()),
+            model: Some("gpt-5.5".to_string()),
             history_mode: Some(ThreadHistoryMode::Legacy),
             ..Default::default()
         })
@@ -2613,8 +2613,26 @@ async fn owned_off_tier_survives_priority_host_config_on_resume_and_fork() -> Re
             .extra
             .as_ref()
             .and_then(|extra| extra.service_tier.as_deref()),
-        Some("default")
+        None
     );
+    for thread_id in [resumed.thread.id, unloaded_fork.thread.id] {
+        mcp.start_turn_and_wait_for_completion(TurnStartParams {
+            thread_id,
+            model: Some("gpt-5.5".to_string()),
+            input: vec![UserInput::Text {
+                text: "verify standard routing".to_string(),
+                text_elements: Vec::new(),
+            }],
+            ..Default::default()
+        })
+        .await?;
+        let requests = responses::received_responses_requests(&server).await;
+        let body = requests
+            .last()
+            .expect("standard routing request")
+            .body_json();
+        assert_eq!(body.get("service_tier"), None);
+    }
     Ok(())
 }
 

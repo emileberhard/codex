@@ -562,11 +562,8 @@ async fn reasoning_effort_override_recovery_sends_latest_tail_update(
             _ => None,
         })
         .collect::<Vec<_>>();
-    let mut expected_history_efforts = vec![ReasoningEffort::High];
-    if effort != ReasoningEffort::High {
-        expected_history_efforts.push(effort.clone());
-    }
-    assert_eq!(history_efforts, expected_history_efforts);
+    // The restart context separates the retained update from the new trusted tail.
+    assert_eq!(history_efforts, vec![ReasoningEffort::High, effort.clone()]);
 
     let request = mock.single_request();
     let input = request.input();
@@ -578,10 +575,12 @@ async fn reasoning_effort_override_recovery_sends_latest_tail_update(
         input[restart_context - 1],
         effort_update(ReasoningEffort::High)
     );
-    assert_eq!(input.last(), Some(&effort_update(ReasoningEffort::High)));
     assert_eq!(
         effort_updates(&request),
-        vec![effort_update(effort.clone())]
+        vec![
+            effort_update(ReasoningEffort::High),
+            effort_update(effort.clone())
+        ]
     );
     assert_eq!(request.input().last(), Some(&effort_update(effort.clone())));
     assert_eq!(

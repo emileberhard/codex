@@ -1797,21 +1797,8 @@ impl TurnRequestProcessor {
             return Ok(Some(TurnInterruptResponse {}));
         }
 
-        if thread.current_turn_id().await.as_deref() != Some(turn_id.as_str())
-            && thread
-                .interrupt_accepted_turn(&turn_id)
-                .await
-                .map_err(|error| internal_error(error.to_string()))?
-        {
-            return Ok(Some(TurnInterruptResponse {}));
-        }
-
-        // Reply when the target completes or aborts.
         let thread_state = self.thread_state_manager.thread_state(thread_uuid).await;
-        let submit_interrupt = {
-            let mut thread_state = thread_state.lock().await;
-            // Serialize registration with listener shutdown. A handler may also have
-            // loaded the old runtime before a replacement listener was installed.
+        let validate_runtime = |thread_state: &ThreadState| {
             if thread_state.listener_shutdown
                 || (thread_state.shutdown_drain.is_some()
                     && !thread_state.listener_matches(&thread))
@@ -1820,6 +1807,22 @@ impl TurnRequestProcessor {
                     "thread runtime is no longer accepting interrupts",
                 ));
             }
+            Ok(())
+        };
+        if thread.current_turn_id().await.as_deref() != Some(turn_id.as_str()) {
+            validate_runtime(&*thread_state.lock().await)?;
+            // Never hold the listener lock while waiting for durable admission.
+            let stopped = thread.interrupt_inactive_accepted_turn(&turn_id).await;
+            validate_runtime(&*thread_state.lock().await)?;
+            if stopped.map_err(|error| internal_error(error.to_string()))? {
+                return Ok(Some(TurnInterruptResponse {}));
+            }
+        }
+
+        // Reply when the target completes or aborts.
+        let submit_interrupt = {
+            let mut thread_state = thread_state.lock().await;
+            validate_runtime(&thread_state)?;
             let listener_turn_id = thread_state.active_turn_id();
             if let Some(active_turn_id) = listener_turn_id
                 && active_turn_id != turn_id

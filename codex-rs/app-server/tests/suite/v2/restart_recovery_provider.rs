@@ -96,6 +96,15 @@ async fn fenced_recovery_loads_a_cold_thread_on_a_provider_the_request_defines()
     })
     .await??;
     assert_eq!(suspended["outcome"]["status"], "suspended", "{suspended}");
+    // Lost acknowledgement after the runtime has already been unloaded.
+    let retried = request(
+        &mut client,
+        /*id*/ 1000,
+        "thread/restart/suspend",
+        suspend,
+    )
+    .await?;
+    assert_eq!(retried, suspended);
     drop(client);
     signal(&server, "-TERM")?;
     let status = timeout(DEFAULT_READ_TIMEOUT, server.wait()).await??;

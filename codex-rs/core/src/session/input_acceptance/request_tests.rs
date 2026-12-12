@@ -33,7 +33,12 @@ fn legacy_durable_request_keeps_its_fingerprint_shape() {
             "effort": ["high"],
             "environments": {
                 "cwd": "/workspace",
-                "requests": [{"id": "local", "cwd": "/workspace", "roots": ["/workspace"], "config": "fromThread"}],
+                "requests": [{
+                    "id": "local",
+                    "cwd": "file:///workspace",
+                    "roots": ["file:///workspace"],
+                    "config": "fromThread",
+                }],
             },
             "model": "legacy-model",
             "permissionProfile": null,

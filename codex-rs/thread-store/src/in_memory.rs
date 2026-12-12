@@ -526,6 +526,7 @@ pub struct InMemoryThreadStoreCalls {
     pub shutdown_thread: usize,
     pub discard_thread: usize,
     pub load_history: usize,
+    pub load_input_acceptance_history: usize,
     pub load_latest_model_context: usize,
     pub read_thread: usize,
     pub read_thread_with_history: usize,
@@ -723,6 +724,13 @@ impl InMemoryThreadStore {
     ) -> ThreadStoreResult<StoredThreadHistory> {
         let mut state = self.state.lock().await;
         state.calls.load_history += 1;
+        Self::stored_history(&state, params)
+    }
+
+    fn stored_history(
+        state: &InMemoryThreadStoreState,
+        params: LoadThreadHistoryParams,
+    ) -> ThreadStoreResult<StoredThreadHistory> {
         let items =
             state
                 .histories
@@ -730,7 +738,7 @@ impl InMemoryThreadStore {
                 .ok_or(ThreadStoreError::ThreadNotFound {
                     thread_id: params.thread_id,
                 })?;
-        let history_mode = history_mode_from_state(&state, params.thread_id);
+        let history_mode = history_mode_from_state(state, params.thread_id);
         reject_paginated_history_mode(history_mode)?;
         Ok(StoredThreadHistory {
             revision: None,
@@ -1032,9 +1040,9 @@ impl ThreadStore for InMemoryThreadStore {
         params: LoadThreadHistoryParams,
     ) -> ThreadStoreFuture<'_, Option<StoredThreadHistory>> {
         Box::pin(async move {
-            InMemoryThreadStore::load_history(self, params)
-                .await
-                .map(Some)
+            let mut state = self.state.lock().await;
+            state.calls.load_input_acceptance_history += 1;
+            Self::stored_history(&state, params).map(Some)
         })
     }
 

@@ -230,6 +230,7 @@ pub(in crate::local) async fn list_turns(
     validate_page_size(params.page_size)?;
     let pool = store.thread_history_db().await?;
     let mut lineage = LineageWalk::for_history_page(store, params.thread_id);
+    lineage.project_ancestors = true;
     let page_options = TurnReadOptions {
         include_sources: options.include_sources
             && store.turn_metadata_enabled().await
@@ -332,6 +333,7 @@ pub(in crate::local) async fn list_items(
     validate_page_size(params.page_size)?;
     let pool = store.thread_history_db().await?;
     let mut lineage = LineageWalk::for_history_page(store, params.thread_id);
+    lineage.project_ancestors = true;
     let page = page_item_rows(pool, &mut lineage, &params).await?;
 
     Ok(ItemPage {
@@ -406,7 +408,7 @@ async fn prepare_paginated_read(
 ) -> ThreadStoreResult<()> {
     let check_index = || indexed_history_mode(store, thread_id, include_archived, operation);
     if let Some(history_mode) = check_index().await? {
-        return project_paginated_history(store, thread_id, history_mode).await;
+        return project_paginated_history(store, thread_id, history_mode, project_unindexed).await;
     }
     if project_unindexed && store.live_recorders.lock().await.contains_key(&thread_id) {
         // The index can appear even if projecting the first append failed. Recheck
@@ -439,6 +441,7 @@ async fn project_paginated_history(
     store: &LocalThreadStore,
     thread_id: ThreadId,
     history_mode: ThreadHistoryMode,
+    defer_ancestors: bool,
 ) -> ThreadStoreResult<()> {
     // JSONL is canonical and SQLite is only its paginated read projection. A failed projection
     // must not turn into a successful read of an old prefix: retry the projection under the same
@@ -465,6 +468,9 @@ async fn project_paginated_history(
             ProjectionTarget::Current,
         )
         .await?;
+        if defer_ancestors {
+            return Ok(());
+        }
         store
             .resolve_rollout_lineage_for_history_page(thread_id)
             .await?
@@ -489,7 +495,7 @@ async fn project_paginated_history(
     Ok(())
 }
 
-async fn materialize_inherited_rollout(
+pub(in crate::local) async fn materialize_inherited_rollout(
     store: &LocalThreadStore,
     rollout_id: ThreadId,
     end: HistoryPosition,

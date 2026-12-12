@@ -28,6 +28,7 @@ enum NextRollout {
 }
 
 pub(in crate::local) struct LineageWalk<'a> {
+    pub(in crate::local) project_ancestors: bool,
     standalone: bool,
     store: &'a LocalThreadStore,
     requested_thread_id: ThreadId,
@@ -50,6 +51,7 @@ impl<'a> LineageWalk<'a> {
         excluded: Option<&'a HashMap<ThreadId, FailedAncestor>>,
     ) -> Self {
         Self {
+            project_ancestors: false,
             standalone: false,
             store,
             requested_thread_id,
@@ -233,6 +235,12 @@ impl<'a> LineageWalk<'a> {
         };
         if !self.seen.insert(rollout_id) {
             return Err(malformed_lineage(requested_thread_id, "cycle detected"));
+        }
+        if self.project_ancestors
+            && let Some(end) = end
+        {
+            super::super::thread_history::materialize_inherited_rollout(store, rollout_id, end)
+                .await?;
         }
         self.next = bounds.parent.map(NextRollout::Parent);
         self.segments.push(RolloutLineageSegment {

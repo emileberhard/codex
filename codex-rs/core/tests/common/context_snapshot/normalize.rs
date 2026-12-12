@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! All display normalization for context snapshots: known text, volatile values and tool schemas.
 //! Request grouping stays independent of these display rules.
 
@@ -553,7 +554,10 @@ pub(super) fn portable_tool_schema(tool: &Value) -> Value {
 
 pub(super) fn is_bundled_model_instructions(text: &str) -> bool {
     static PROMPTS: OnceLock<Vec<CodexCachedStr>> = OnceLock::new();
-    text == codex_models_manager::model_info::BASE_INSTRUCTIONS
+    let matches = |prompt: &str| {
+        prompt == text || codex_core::context::with_file_url_references(prompt) == text
+    };
+    matches(codex_models_manager::model_info::BASE_INSTRUCTIONS)
         || PROMPTS
             .get_or_init(|| {
                 codex_models_manager::bundled_models_response()
@@ -564,7 +568,7 @@ pub(super) fn is_bundled_model_instructions(text: &str) -> bool {
                     .collect()
             })
             .iter()
-            .any(|prompt| prompt.as_str() == text)
+            .any(|prompt| matches(prompt.as_str()))
 }
 
 // Only complete, balanced wrappers identify guidance. Adjacent or malformed wrappers remain text.

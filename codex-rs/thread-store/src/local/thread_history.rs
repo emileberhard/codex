@@ -26,6 +26,7 @@ pub(super) mod turn_sources;
 pub(super) use read::latest_turn_completion;
 pub(super) use read::list_items;
 pub(super) use read::list_turns;
+pub(super) use read::materialize_inherited_rollout;
 pub(super) use read::observation_cursors;
 pub(super) use realtime::list_timeline;
 pub(super) use realtime_stream::has_canonical_realtime_session;

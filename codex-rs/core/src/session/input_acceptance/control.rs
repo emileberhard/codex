@@ -1,6 +1,11 @@
 // Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use super::*;
 
+enum AcceptedStopScope {
+    Any,
+    InactiveOnly,
+}
+
 #[derive(Debug, PartialEq)]
 enum InputStopAction {
     Interrupt(String),
@@ -135,13 +140,32 @@ impl crate::CodexThread {
         self.session.prepare_accepted_input_restart(turn_id).await
     }
 
+    pub async fn interrupt_accepted_turn(&self, turn_id: &str) -> CodexResult<bool> {
+        self.stop_accepted_turn(turn_id, AcceptedStopScope::Any)
+            .await
+    }
+
+    pub async fn interrupt_inactive_accepted_turn(&self, turn_id: &str) -> CodexResult<bool> {
+        self.stop_accepted_turn(turn_id, AcceptedStopScope::InactiveOnly)
+            .await
+    }
+
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "accepted turn stop and terminal persistence must remain atomic"
     )]
-    pub async fn interrupt_accepted_turn(&self, turn_id: &str) -> CodexResult<bool> {
+    async fn stop_accepted_turn(
+        &self,
+        turn_id: &str,
+        scope: AcceptedStopScope,
+    ) -> CodexResult<bool> {
         let session = &self.session;
         let _admission = session.input_queue.acceptance_submission.lock().await;
+        if matches!(scope, AcceptedStopScope::InactiveOnly)
+            && self.current_turn_id().await.as_deref() == Some(turn_id)
+        {
+            return Ok(false);
+        }
         let Some(live) = session.live_thread() else {
             return Ok(false);
         };

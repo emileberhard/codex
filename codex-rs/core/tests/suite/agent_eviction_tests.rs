@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Accepted mail pins a worker through dispatch; cancelled eviction still owns teardown.
 
 use super::*;
@@ -12,6 +13,7 @@ use codex_extension_api::ThreadStopInput;
 use codex_extension_api::ToolLifecycleContributor;
 use codex_extension_api::ToolLifecycleFuture;
 use codex_extension_api::ToolStartInput;
+use codex_history::RolloutItem;
 use codex_protocol::protocol::Op;
 use codex_protocol::user_input::UserInput;
 use core_test_support::ThreadIdle;
@@ -214,8 +216,23 @@ async fn queued_mail_and_cancelled_eviction_keep_worker_ownership() -> Result<()
     timeout(Duration::from_secs(10), send).await??;
     assert_eq!(
         delivery.function_call_output_text("late-mail"),
-        Some(format!("agent with id {first_id} not found")),
+        Some(String::new())
     );
+    let (history, _, _) = codex_rollout::RolloutRecorder::load_rollout_items(
+        &first.rollout_path().expect("evicted worker rollout"),
+    )
+    .await?;
+    let deliveries = history
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                RolloutItem::InterAgentCommunication(mail)
+                    if mail.content.contains("must not disappear behind shutdown")
+            )
+        })
+        .count();
+    assert_eq!(deliveries, 1);
     assert!(test.thread_manager.get_thread(first_id).await.is_err());
 
     // The cancelled caller leaves no reservation behind once teardown finishes.

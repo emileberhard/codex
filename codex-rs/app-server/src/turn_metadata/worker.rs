@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Extract committed items in order. Only a continuous, successfully saved
 //! turn can publish metadata when its completion arrives.
 
@@ -108,6 +109,10 @@ impl TurnCache {
                 }
             }
             for item in change.changed_items {
+                // Starts and completions share one stored row. Only completions own metadata.
+                if !item.is_complete {
+                    continue;
+                }
                 let Some(turn) = current.as_mut().filter(|turn| turn.id == item.turn_id) else {
                     continue;
                 };

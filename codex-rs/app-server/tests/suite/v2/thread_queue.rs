@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -1004,7 +1005,8 @@ async fn a_new_turn_preserves_queued_messages_until_it_completes() -> Result<()>
             params: TurnStartParams {
                 thread_id: thread_id.clone(),
                 input: first.input.clone(),
-                client_user_message_id: Some(first.client_user_message_id.clone()),
+                // Reusing the queued ID would request idempotent redelivery of that input.
+                client_user_message_id: Some("ordinary-client-id".to_string()),
                 ..Default::default()
             },
         })

@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Observe ordered, committed projections without rereading item bodies.
 
 use std::ops::Range;
@@ -41,14 +42,14 @@ impl LocalThreadStore {
         count: i64,
     ) -> ThreadStoreResult<Option<(i64, Option<i64>)>> {
         sqlx::query_as(
-            "SELECT t.rollout_end_ordinal, f.rollout_ordinal
+            "SELECT t.rollout_end_ordinal, f.updated_at_ordinal
              FROM thread_turns t
              LEFT JOIN thread_items f ON f.thread_id=?1 AND f.turn_id=?2
-                AND f.item_id=t.final_agent_item_id AND f.item_type='agentMessage'
+                AND f.item_id=t.final_agent_item_id AND f.item_type='agentMessage' AND f.is_complete=1
              WHERE t.thread_id=?1 AND t.turn_id=?2 AND t.status='completed'
                 AND t.rollout_ordinal=?3 AND t.rollout_end_ordinal=?4
                 AND NOT EXISTS (SELECT 1 FROM thread_items WHERE thread_id=?1 AND turn_id=?2 AND rollout_ordinal<?3)
-                AND (SELECT count(*) FROM thread_items WHERE thread_id=?1 AND turn_id=?2 AND rollout_ordinal<?4)=?5",
+                AND (SELECT count(*) FROM thread_items WHERE thread_id=?1 AND turn_id=?2 AND is_complete=1 AND updated_at_ordinal<?4)=?5",
         )
         .bind(rollout.to_string())
         .bind(turn_id)

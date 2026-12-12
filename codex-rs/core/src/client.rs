@@ -1032,9 +1032,6 @@ impl ModelClient {
     ) -> Result<RealtimeWebrtcCallStart> {
         // Create the media call over HTTP first, then retain matching auth so realtime can attach
         // the server-side control WebSocket to the call id from that HTTP response.
-        if let Some(header_value) = self.generate_attestation_header_for().await {
-            extra_headers.insert(X_OAI_ATTESTATION_HEADER, header_value);
-        }
         let auth_manager = self.state.provider.auth_manager();
         let mut auth_recovery = auth_manager
             .as_ref()
@@ -1054,6 +1051,10 @@ impl ModelClient {
                     /*call_setup*/ None,
                 )
                 .await?;
+            // Capture the call credentials before attestation can refresh the account.
+            if let Some(header_value) = self.generate_attestation_header_for().await {
+                extra_headers.insert(X_OAI_ATTESTATION_HEADER, header_value);
+            }
             if let Some(api_provider) = api_provider_override.clone() {
                 setup.api_provider = api_provider;
             }
