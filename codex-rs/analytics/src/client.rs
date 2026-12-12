@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use crate::event_transport::AnalyticsEventTransport;
 use crate::event_transport::retain_http_events;
 use crate::events::AppServerRpcTransport;

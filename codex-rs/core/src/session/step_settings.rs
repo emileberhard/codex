@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Configured inputs retained independently of future thread settings.
 
 use crate::config::Constrained;

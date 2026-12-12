@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Checks retained providers against managed policy and the current provider selection.
 
 use super::*;

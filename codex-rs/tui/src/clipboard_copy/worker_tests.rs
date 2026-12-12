@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Clipboard delivery, cancellation, and isolation across TUI sessions.
 
 use super::*;

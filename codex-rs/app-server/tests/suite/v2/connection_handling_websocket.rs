@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;

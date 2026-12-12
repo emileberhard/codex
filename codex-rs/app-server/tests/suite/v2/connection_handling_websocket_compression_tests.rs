@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Verify that startup configuration controls compression on the public RPC listener.
 
 use super::connection_handling_websocket::DEFAULT_READ_TIMEOUT;

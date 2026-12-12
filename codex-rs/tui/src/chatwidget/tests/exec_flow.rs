@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use super::*;
 use codex_app_server_protocol::ThreadItem;
 use pretty_assertions::assert_eq;

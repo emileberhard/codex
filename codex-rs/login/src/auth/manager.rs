@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 mod workspace_routing;
 mod workspace_switching;
 pub use workspace_switching::WorkspaceLogin;

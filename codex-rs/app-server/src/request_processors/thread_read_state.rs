@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Read state for durable local threads. Receipt changes are broadcast to experimental clients.
 
 use super::*;
