@@ -541,6 +541,9 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
                 }
                 _ => None,
             },
+            RolloutItem::InterAgentCommunication(mail) if mail.author.as_str() == sender => {
+                Some(mail.content.clone())
+            }
             _ => None,
         })
         .collect();

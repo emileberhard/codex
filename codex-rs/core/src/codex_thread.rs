@@ -121,6 +121,7 @@ static LIVE_THREADS: Gauge = Gauge::new("core.threads.live");
 #[derive(Debug, PartialEq)]
 pub struct ThreadViewSettings {
     pub model: String,
+    pub service_tier: Option<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub environments: Vec<ThreadEnvironmentView>,
     pub session_source: SessionSource,
@@ -153,6 +154,7 @@ pub struct ThreadConfigSnapshot {
     pub model: String,
     pub model_provider_id: String,
     pub service_tier: Option<String>,
+    pub selected_service_tier: Option<String>,
     pub approval_policy: AskForApproval,
     pub approvals_reviewer: ApprovalsReviewer,
     pub permission_profile: PermissionProfile,

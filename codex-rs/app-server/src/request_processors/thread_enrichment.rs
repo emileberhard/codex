@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use super::apply_thread_view_settings;
 use super::thread_input::can_accept_direct_input;
 use crate::thread_status::ThreadWatchManager;
@@ -57,6 +58,9 @@ async fn enrich_loaded_thread(
         return;
     };
     let settings = loaded_thread.thread_view_settings().await;
+    thread.extra = Some(codex_app_server_protocol::ThreadExtra {
+        service_tier: settings.service_tier,
+    });
     apply_thread_view_settings(
         thread,
         &loaded_thread,

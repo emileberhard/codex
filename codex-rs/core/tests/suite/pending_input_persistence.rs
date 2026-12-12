@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Exercises how transcript checkpoints interact with model requests and turn completion.
 
 use std::any::Any;
@@ -141,6 +142,8 @@ impl ThreadStore for GatedCheckpointStore {
         fn unarchive_thread(params: ArchiveThreadParams) -> StoredThread;
         fn delete_thread(params: DeleteThreadParams) -> ();
         fn shutdown_thread(thread_id: ThreadId) -> ();
+        fn persist_thread_durable(thread_id: ThreadId) -> ();
+        fn load_input_acceptance_history(params: LoadThreadHistoryParams) -> Option<StoredThreadHistory>;
     }
 
     fn flush_thread(&self, thread_id: ThreadId) -> ThreadStoreFuture<'_, ()> {

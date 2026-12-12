@@ -1817,9 +1817,6 @@ impl Session {
                 .persist(context)
                 .await
                 .map_err(std::io::Error::other)?;
-            self.checkpoint_initial_thread_settings()
-                .await
-                .map_err(std::io::Error::other)?;
         }
         Ok(())
     }
@@ -2527,6 +2524,7 @@ impl Session {
         let collaboration = &configuration.step_settings.collaboration_mode;
         crate::ThreadViewSettings {
             model: collaboration.model().to_string(),
+            service_tier: configuration.step_settings.service_tier.clone(),
             reasoning_effort: collaboration.reasoning_effort(),
             environments: configuration.environments.iter().map(Into::into).collect(),
             session_source: configuration.session_source.clone(),

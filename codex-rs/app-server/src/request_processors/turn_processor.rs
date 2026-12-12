@@ -1797,10 +1797,11 @@ impl TurnRequestProcessor {
             return Ok(Some(TurnInterruptResponse {}));
         }
 
-        if thread
-            .interrupt_accepted_turn(&turn_id)
-            .await
-            .map_err(|error| internal_error(error.to_string()))?
+        if thread.current_turn_id().await.as_deref() != Some(turn_id.as_str())
+            && thread
+                .interrupt_accepted_turn(&turn_id)
+                .await
+                .map_err(|error| internal_error(error.to_string()))?
         {
             return Ok(Some(TurnInterruptResponse {}));
         }

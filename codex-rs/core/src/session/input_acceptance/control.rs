@@ -167,7 +167,7 @@ impl crate::CodexThread {
             .iter()
             .any(|state| state.acceptance.turn_id == turn_id && state.terminal)
         {
-            return Ok(true);
+            return Ok(false);
         }
         live.append_items(&[RolloutItem::InputAcceptance(
             InputAcceptanceEvent::Stopped {

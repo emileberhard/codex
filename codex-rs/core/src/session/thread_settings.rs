@@ -24,16 +24,6 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::SemaphorePermit;
 
 impl Session {
-    pub(crate) async fn checkpoint_initial_thread_settings(&self) -> ThreadStoreResult<()> {
-        let Some(checkpoint) = self.initial_settings_checkpoint.as_ref() else {
-            return Ok(());
-        };
-        checkpoint
-            .get_or_try_init(|| self.checkpoint_thread_settings())
-            .await
-            .map(|_| ())
-    }
-
     /// Persist before publishing so a failed write cannot change the running catalog.
     pub(crate) async fn replace_dynamic_tools(
         &self,

@@ -357,6 +357,46 @@ pub(super) async fn validate_thread_for_paginated_reads(
     .await
 }
 
+/// Checks paginated access without projecting, for callers that already hold the thread's writer lock.
+pub(super) async fn validate_indexed_paginated_thread(
+    store: &LocalThreadStore,
+    thread_id: ThreadId,
+    include_archived: bool,
+    operation: &'static str,
+) -> ThreadStoreResult<()> {
+    match indexed_history_mode(store, thread_id, include_archived, operation).await? {
+        Some(ThreadHistoryMode::Paginated) => Ok(()),
+        Some(ThreadHistoryMode::Legacy) | None => Err(ThreadStoreError::Unsupported { operation }),
+    }
+}
+
+async fn indexed_history_mode(
+    store: &LocalThreadStore,
+    thread_id: ThreadId,
+    include_archived: bool,
+    operation: &'static str,
+) -> ThreadStoreResult<Option<ThreadHistoryMode>> {
+    let Some(state_db) = store.state_db().await else {
+        return Err(ThreadStoreError::Unsupported { operation });
+    };
+    let Some(metadata) =
+        state_db
+            .get_thread(thread_id)
+            .await
+            .map_err(|err| ThreadStoreError::Internal {
+                message: format!("failed to read thread metadata: {err}"),
+            })?
+    else {
+        return Ok(None);
+    };
+    if metadata.archived_at.is_some() && !include_archived {
+        return Err(ThreadStoreError::InvalidRequest {
+            message: format!("thread {thread_id} is archived"),
+        });
+    }
+    Ok(Some(metadata.history_mode))
+}
+
 async fn prepare_paginated_read(
     store: &LocalThreadStore,
     thread_id: ThreadId,
@@ -364,27 +404,7 @@ async fn prepare_paginated_read(
     operation: &'static str,
     project_unindexed: bool,
 ) -> ThreadStoreResult<()> {
-    let Some(state_db) = store.state_db().await else {
-        return Err(ThreadStoreError::Unsupported { operation });
-    };
-    let check_index = || async {
-        let Some(metadata) =
-            state_db
-                .get_thread(thread_id)
-                .await
-                .map_err(|err| ThreadStoreError::Internal {
-                    message: format!("failed to read thread metadata: {err}"),
-                })?
-        else {
-            return Ok(None);
-        };
-        if metadata.archived_at.is_some() && !include_archived {
-            return Err(ThreadStoreError::InvalidRequest {
-                message: format!("thread {thread_id} is archived"),
-            });
-        }
-        Ok(Some(metadata.history_mode))
-    };
+    let check_index = || indexed_history_mode(store, thread_id, include_archived, operation);
     if let Some(history_mode) = check_index().await? {
         return project_paginated_history(store, thread_id, history_mode).await;
     }

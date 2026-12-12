@@ -1265,7 +1265,7 @@ model_reasoning_effort = "high"
 }
 
 #[tokio::test]
-async fn thread_start_retains_unsupported_service_tier_intent() -> Result<()> {
+async fn thread_start_drops_unsupported_service_tier_id() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
 
     let codex_home = TempDir::new()?;
@@ -1277,15 +1277,23 @@ async fn thread_start_retains_unsupported_service_tier_intent() -> Result<()> {
         .await?;
 
     let service_tier_id = "experimental-tier-id".to_string();
-    let ThreadStartResponse { service_tier, .. } = mcp
+    let ThreadStartResponse {
+        thread,
+        service_tier,
+        ..
+    } = mcp
         .start_thread(ThreadStartParams {
             service_tier: Some(Some(service_tier_id.clone())),
             ..Default::default()
         })
         .await?;
 
-    // Readback reports the selected intent. Request creation filters unsupported IDs.
-    assert_eq!(service_tier, Some(service_tier_id));
+    // Unsupported catalog ids are dropped at session config time instead of echoed back.
+    assert_eq!(service_tier, None);
+    assert_eq!(
+        thread.extra.and_then(|extra| extra.service_tier),
+        Some(service_tier_id)
+    );
     Ok(())
 }
 

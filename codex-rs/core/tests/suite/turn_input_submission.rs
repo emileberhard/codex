@@ -1823,7 +1823,7 @@ async fn turn_input_submission_reports_started_and_steered_for_concurrent_submis
                 text: text.to_owned(),
                 text_elements: Vec::new(),
             }],
-            client_id: Some("shared-id".to_owned()),
+            client_id: Some(format!("client-id:{text}")),
         });
         request.user_input_extension_data.insert(
             "test".into(),

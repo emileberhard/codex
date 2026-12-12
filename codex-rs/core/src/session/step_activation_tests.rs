@@ -456,6 +456,7 @@ async fn thread_metadata_and_goal_recording_do_not_resolve_the_selected_model() 
         view,
         crate::ThreadViewSettings {
             model: local.model.clone(),
+            service_tier: local.service_tier.clone(),
             reasoning_effort: local.reasoning_effort.clone(),
             environments: local
                 .environment_selections()

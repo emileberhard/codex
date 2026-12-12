@@ -53,6 +53,22 @@ suspension preserves exact restart authority instead of turning interruption int
 `daemon/toolContext` resolves current local tool descendants from PID and process
 birth identity, without treating provider environment variables as authority.
 
+Paginated reads materialize the current rollout and every selected ancestor before paging, so imported ancestors and flushed but unprojected records are read rather than silently missing. Two upstream tests that expect newest pages to skip unread ancestors are ignored, and one upstream metadata-position assertion expects the read to project flushed records.
+
+Native agent mail for an unloaded recipient, including a child's result for an
+evicted parent, is committed to the recipient's rollout as pending
+`InterAgentCommunication` and counts as consumed at that commitment. Upstream
+tests that expect such mail to stay unconsumed in memory read the durable record.
+An interrupt for a turn Core is running, or one that already ended, takes
+upstream's path, which replies when the turn ends or reports no active turn. The
+durable accepted-turn stop applies only to accepted turns that are neither
+running nor ended.
+`thread.extra.serviceTier` reports the thread's selected service tier on every
+response and list row, so an intent the current model cannot use survives a
+model switch. Top-level `serviceTier` keeps upstream's effective tier.
+Durable input acceptances omit unset turn-start options, so an acceptance written
+by an older runtime keeps its fingerprint across an upgrade.
+
 - `.gitignore.license`
 - `.gitignore`
 - `AGENTS.md`
@@ -168,6 +184,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/app-server/src/request_processors/restart_recovery_processor.rs`
 - `codex-rs/app-server/src/request_processors/restart_recovery_settings.rs`
 - `codex-rs/app-server/src/request_processors/restart_recovery_settings_tests.rs`
+- `codex-rs/app-server/src/request_processors/thread_enrichment.rs`
 - `codex-rs/app-server/src/request_processors/thread_lifecycle.rs`
 - `codex-rs/app-server/src/request_processors/thread_observation.rs`
 - `codex-rs/app-server/src/request_processors/thread_persist_processor.rs`
@@ -316,9 +333,11 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/core/src/unified_exec/process_manager_tests.rs`
 - `codex-rs/core/tests/suite/abort_tasks.rs`
 - `codex-rs/core/tests/suite/agent_execution.rs`
+- `codex-rs/core/tests/suite/agent_mailbox.rs`
 - `codex-rs/core/tests/suite/host_turn_admission.rs`
 - `codex-rs/core/tests/suite/input_acceptance.rs`
 - `codex-rs/core/tests/suite/mod.rs`
+- `codex-rs/core/tests/suite/pending_input_persistence.rs`
 - `codex-rs/core/tests/suite/model_switching.rs`
 - `codex-rs/core/tests/suite/realtime_conversation.rs`
 - `codex-rs/core/tests/suite/reasoning_effort_override.rs`
@@ -342,6 +361,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/history/src/lib.rs`
 - `codex-rs/history/src/model_id_ordinals.rs`
 - `codex-rs/history/src/rollout_payload.rs`
+- `codex-rs/history/src/tests.rs`
 - `codex-rs/memories/write/src/phase1.rs`
 - `codex-rs/memories/write/src/rollout_input.rs`
 - `codex-rs/memories/write/src/runtime.rs`
@@ -407,6 +427,7 @@ birth identity, without treating provider environment variables as authority.
 - `codex-rs/thread-store/src/local/thread_history.rs`
 - `codex-rs/thread-store/src/local/thread_history/read.rs`
 - `codex-rs/thread-store/src/local/thread_history/read_tests.rs`
+- `codex-rs/thread-store/src/local/thread_history/realtime_stream.rs`
 - `codex-rs/thread-store/src/local/thread_history/segment_paging.rs`
 - `codex-rs/thread-store/src/local/thread_history_materialization.rs`
 - `codex-rs/thread-store/src/local/thread_history_materialization_pipeline.rs`

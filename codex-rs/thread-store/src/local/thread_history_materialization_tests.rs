@@ -2136,7 +2136,7 @@ async fn terminal_turn_does_not_change_after_later_records() {
         .await
         .expect("append later records");
     recorder.flush().await.expect("flush unprojected history");
-    assert_eq!(metadata_position().await, Some(2));
+    assert_eq!(metadata_position().await, None);
     store
         .persist_thread(thread_id, PersistContext::Standard)
         .await

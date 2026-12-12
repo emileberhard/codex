@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Reads immutable realtime snapshots by observation time or committed position.
 //! Cursors retain the query and snapshot bound so late seals appear in catch-up reads.
 
@@ -128,7 +129,7 @@ async fn recovery_snapshot(
         // A fresh paginated thread has a live writer before its rollout or SQLite row exists.
         return Ok(None);
     };
-    validate_thread_for_paginated_reads(
+    super::read::validate_indexed_paginated_thread(
         store,
         thread_id,
         /*include_archived*/ true,

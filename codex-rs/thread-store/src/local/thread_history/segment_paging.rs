@@ -166,7 +166,9 @@ pub(super) async fn page_turn_rows(
         } else {
             query.push("NULL");
         }
-        query.push(" AS metadata_position FROM thread_turns WHERE thread_id = ");
+        query.push(
+            " AS metadata_position FROM observation_turns AS thread_turns WHERE thread_id = ",
+        );
         query.push_bind(segment.rollout_id().to_string());
         if let Some(turn_id) = turn_id {
             query.push(" AND turn_id = ").push_bind(turn_id);

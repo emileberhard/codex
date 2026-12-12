@@ -7281,7 +7281,7 @@ fn build_thread_from_loaded_snapshot(
                 .collect(),
         ),
         extra: Some(codex_app_server_protocol::ThreadExtra {
-            service_tier: config_snapshot.service_tier.clone(),
+            service_tier: config_snapshot.selected_service_tier.clone(),
         }),
         session_id: metadata.session_id.to_string(),
         forked_from_id: None,

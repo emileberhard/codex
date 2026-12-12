@@ -2097,7 +2097,14 @@ async fn cold_resume_and_forks_inherit_persisted_service_tier_unless_overridden(
             .await?;
         let loaded_fork: ThreadForkResponse =
             timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-        assert_eq!(loaded_fork.service_tier.as_deref(), Some("priority"));
+        assert_eq!(
+            loaded_fork
+                .thread
+                .extra
+                .as_ref()
+                .and_then(|extra| extra.service_tier.as_deref()),
+            Some("priority")
+        );
 
         let fork_id = mcp
             .send_thread_fork_request(ThreadForkParams {
@@ -2108,7 +2115,14 @@ async fn cold_resume_and_forks_inherit_persisted_service_tier_unless_overridden(
             .await?;
         let overridden_fork: ThreadForkResponse =
             timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-        assert_eq!(overridden_fork.service_tier.as_deref(), Some("default"));
+        assert_eq!(
+            overridden_fork
+                .thread
+                .extra
+                .as_ref()
+                .and_then(|extra| extra.service_tier.as_deref()),
+            Some("default")
+        );
         thread.id
     };
 
@@ -2124,7 +2138,14 @@ async fn cold_resume_and_forks_inherit_persisted_service_tier_unless_overridden(
         .await?;
     let unloaded_fork: ThreadForkResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-    assert_eq!(unloaded_fork.service_tier.as_deref(), Some("priority"));
+    assert_eq!(
+        unloaded_fork
+            .thread
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.service_tier.as_deref()),
+        Some("priority")
+    );
 
     let resume_id = mcp
         .send_thread_resume_request(ThreadResumeParams {
@@ -2134,7 +2155,14 @@ async fn cold_resume_and_forks_inherit_persisted_service_tier_unless_overridden(
         .await?;
     let resumed: ThreadResumeResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
-    assert_eq!(resumed.service_tier.as_deref(), Some("priority"));
+    assert_eq!(
+        resumed
+            .thread
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.service_tier.as_deref()),
+        Some("priority")
+    );
 
     drop(mcp);
     let mut mcp = TestAppServer::builder()
@@ -2150,7 +2178,14 @@ async fn cold_resume_and_forks_inherit_persisted_service_tier_unless_overridden(
         .await?;
     let overridden_resume: ThreadResumeResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
-    assert_eq!(overridden_resume.service_tier.as_deref(), Some("default"));
+    assert_eq!(
+        overridden_resume
+            .thread
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.service_tier.as_deref()),
+        Some("default")
+    );
     Ok(())
 }
 
@@ -2232,7 +2267,14 @@ async fn first_turn_persists_start_or_turn_selected_tier_in_paginated_history() 
             .await?;
         let inherited: ThreadForkResponse =
             timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-        assert_eq!(inherited.service_tier.as_deref(), Some("priority"));
+        assert_eq!(
+            inherited
+                .thread
+                .extra
+                .as_ref()
+                .and_then(|extra| extra.service_tier.as_deref()),
+            Some("priority")
+        );
 
         let fork_id = mcp
             .send_thread_fork_request(ThreadForkParams {
@@ -2243,7 +2285,14 @@ async fn first_turn_persists_start_or_turn_selected_tier_in_paginated_history() 
             .await?;
         let overridden: ThreadForkResponse =
             timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-        assert_eq!(overridden.service_tier.as_deref(), Some("default"));
+        assert_eq!(
+            overridden
+                .thread
+                .extra
+                .as_ref()
+                .and_then(|extra| extra.service_tier.as_deref()),
+            Some("default")
+        );
 
         let resume_id = mcp
             .send_thread_resume_request(ThreadResumeParams {
@@ -2253,7 +2302,14 @@ async fn first_turn_persists_start_or_turn_selected_tier_in_paginated_history() 
             .await?;
         let resumed: ThreadResumeResponse =
             timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
-        assert_eq!(resumed.service_tier.as_deref(), Some("priority"));
+        assert_eq!(
+            resumed
+                .thread
+                .extra
+                .as_ref()
+                .and_then(|extra| extra.service_tier.as_deref()),
+            Some("priority")
+        );
     }
     Ok(())
 }
@@ -2326,7 +2382,6 @@ async fn cold_resume_retains_fast_intent_when_current_model_does_not_support_it(
     let resumed: ThreadResumeResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
     assert_eq!(resumed.model, "mock-model");
-    assert_eq!(resumed.service_tier.as_deref(), Some("priority"));
     assert_eq!(
         resumed.thread.extra.and_then(|extra| extra.service_tier),
         Some("priority".to_string())
@@ -2405,7 +2460,14 @@ async fn cold_resume_retains_fast_intent_when_current_model_does_not_support_it(
         .await?;
     let disabled: ThreadResumeResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
-    assert_eq!(disabled.service_tier.as_deref(), Some("priority"));
+    assert_eq!(
+        disabled
+            .thread
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.service_tier.as_deref()),
+        Some("priority")
+    );
     timeout(
         DEFAULT_READ_TIMEOUT,
         mcp.start_turn_and_wait_for_completion(TurnStartParams {
@@ -2488,7 +2550,14 @@ async fn owned_off_tier_survives_priority_host_config_on_resume_and_fork() -> Re
         .await?;
     let loaded_fork: ThreadForkResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-    assert_eq!(loaded_fork.service_tier.as_deref(), Some("default"));
+    assert_eq!(
+        loaded_fork
+            .thread
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.service_tier.as_deref()),
+        Some("default")
+    );
 
     let fork_id = mcp
         .send_thread_fork_request(ThreadForkParams {
@@ -2499,7 +2568,14 @@ async fn owned_off_tier_survives_priority_host_config_on_resume_and_fork() -> Re
         .await?;
     let overridden_fork: ThreadForkResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-    assert_eq!(overridden_fork.service_tier.as_deref(), Some("priority"));
+    assert_eq!(
+        overridden_fork
+            .thread
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.service_tier.as_deref()),
+        Some("priority")
+    );
     drop(mcp);
 
     let mut mcp = TestAppServer::builder()
@@ -2514,7 +2590,14 @@ async fn owned_off_tier_survives_priority_host_config_on_resume_and_fork() -> Re
         .await?;
     let unloaded_fork: ThreadForkResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
-    assert_eq!(unloaded_fork.service_tier.as_deref(), Some("default"));
+    assert_eq!(
+        unloaded_fork
+            .thread
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.service_tier.as_deref()),
+        Some("default")
+    );
 
     let resume_id = mcp
         .send_thread_resume_request(ThreadResumeParams {
@@ -2524,7 +2607,14 @@ async fn owned_off_tier_survives_priority_host_config_on_resume_and_fork() -> Re
         .await?;
     let resumed: ThreadResumeResponse =
         timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
-    assert_eq!(resumed.service_tier.as_deref(), Some("default"));
+    assert_eq!(
+        resumed
+            .thread
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.service_tier.as_deref()),
+        Some("default")
+    );
     Ok(())
 }
 

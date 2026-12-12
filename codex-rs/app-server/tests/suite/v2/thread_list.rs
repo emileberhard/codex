@@ -750,6 +750,57 @@ async fn thread_list_completion_metadata_reads_native_terminal_evidence() -> Res
     Ok(())
 }
 
+#[tokio::test]
+async fn thread_list_reports_loaded_selected_service_tier() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let codex_home = TempDir::new()?;
+    create_runtime_config(codex_home.path(), &server.uri())?;
+    let mut mcp = init_mcp(codex_home.path()).await?;
+    let ThreadStartResponse { thread, .. } = mcp
+        .start_thread(ThreadStartParams {
+            model: Some("mock-model".to_string()),
+            service_tier: Some(Some("priority".to_string())),
+            ..Default::default()
+        })
+        .await?;
+    let request = mcp
+        .send_turn_start_request(TurnStartParams {
+            thread_id: thread.id.clone(),
+            input: vec![UserInput::Text {
+                text: "Materialize the thread".to_string(),
+                text_elements: Vec::new(),
+            }],
+            ..Default::default()
+        })
+        .await?;
+    let _: TurnStartResponse = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request)).await??;
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_notification_message("turn/completed"),
+    )
+    .await??;
+
+    let listed: ThreadListResponse = mcp
+        .request(|request_id| ClientRequest::ThreadList {
+            request_id,
+            params: serde_json::from_value(json!({
+                "sourceKinds": ["appServer", "cli", "vscode"]
+            }))
+            .expect("valid thread-list fixture"),
+        })
+        .await?;
+    let listed = listed
+        .data
+        .into_iter()
+        .find(|listed| listed.id == thread.id)
+        .expect("loaded thread is listed");
+    assert_eq!(
+        listed.extra.and_then(|extra| extra.service_tier),
+        Some("priority".to_string())
+    );
+    Ok(())
+}
+
 // Minimal config.toml for listing.
 fn create_minimal_config(codex_home: &std::path::Path) -> std::io::Result<()> {
     let config_toml = codex_home.join("config.toml");

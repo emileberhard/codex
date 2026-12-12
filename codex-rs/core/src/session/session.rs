@@ -98,7 +98,6 @@ pub(crate) struct Session {
     /// Orders settings, retained context and realtime carryover with compaction checkpoints.
     /// Keep this separate from `state` so storage I/O does not block runtime state access.
     pub(super) thread_settings_persistence: Arc<Semaphore>,
-    pub(super) initial_settings_checkpoint: Option<tokio::sync::OnceCell<()>>,
     pub(super) code_mode_message_tasks: CodeModeMessageTasks,
     /// Serializes rebuild/apply cycles for the running proxy; each cycle
     /// rebuilds from the current SessionState while holding this lock.
@@ -308,6 +307,7 @@ impl SessionConfiguration {
             model: self.step_settings.collaboration_mode.model().to_string(),
             model_provider_id: self.original_config_do_not_use.model_provider_id.clone(),
             service_tier: self.step_settings.service_tier.clone(),
+            selected_service_tier: self.step_settings.service_tier.clone(),
             approval_policy: self.step_settings.approval_policy.value(),
             approvals_reviewer: self.step_settings.approvals_reviewer,
             permission_profile: self.effective_permission_profile(&environment_selections),
@@ -2222,11 +2222,6 @@ impl Session {
                 state: Mutex::new(state),
                 initial_context_publication: Semaphore::new(/*permits*/ 1),
                 thread_settings_persistence: Arc::new(Semaphore::new(/*permits*/ 1)),
-                initial_settings_checkpoint: matches!(
-                    &initial_history,
-                    InitialHistory::New | InitialHistory::Cleared
-                )
-                .then(tokio::sync::OnceCell::new),
                 code_mode_message_tasks: CodeModeMessageTasks::default(),
                 managed_network_proxy_refresh_lock: Semaphore::new(/*permits*/ 1),
                 features: config.features.clone(),

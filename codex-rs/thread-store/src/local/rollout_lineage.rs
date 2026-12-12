@@ -159,6 +159,7 @@ struct RolloutBounds {
     start_ordinal: u64,
     parent: Option<HistoryPosition>,
     hides_parent: bool,
+    legacy_root: bool,
 }
 
 async fn resolve_ancestor_rollout(
@@ -355,6 +356,7 @@ impl RolloutBounds {
                 start_ordinal: 1,
                 parent: None,
                 hides_parent: false,
+                legacy_root: true,
             });
         }
         if meta.meta.history_mode != ThreadHistoryMode::Paginated {
@@ -374,6 +376,7 @@ impl RolloutBounds {
                 start_ordinal: 1,
                 parent: None,
                 hides_parent: false,
+                legacy_root: false,
             });
         };
         let start_ordinal = base
@@ -390,6 +393,7 @@ impl RolloutBounds {
             start_ordinal,
             parent: Some(base),
             hides_parent,
+            legacy_root: false,
         })
     }
 

@@ -315,7 +315,10 @@ impl BackendThreads {
             } else {
                 widget.take_realtime_transcript_cells_for_replay()
             };
-            if !cells.records.is_empty() {
+            if !cells.records.is_empty()
+                || cells.assistant_output.open
+                || cells.assistant_output.deltas_only
+            {
                 self.note_realtime_replay_thread(thread_id);
                 let pending = self
                     .pending_realtime_transcript_replay

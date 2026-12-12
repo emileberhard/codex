@@ -375,20 +375,33 @@ impl Session {
         if !self.load_input_acceptances().await? {
             return Ok(true);
         }
+        if !self
+            .input_queue
+            .acceptances
+            .lock()
+            .await
+            .entries
+            .values()
+            .any(|entry| entry.turn_id() == Some(turn_id))
+        {
+            return Ok(true);
+        }
         let live = self
             .live_thread_for_persistence("check accepted turn recovery")
             .map_err(|error| CodexErr::Fatal(error.to_string()))?;
         live.flush()
             .await
             .map_err(|error| CodexErr::Fatal(error.to_string()))?;
-        let history = live
-            .load_input_acceptance_history()
-            .await
-            .map_err(|error| CodexErr::Fatal(error.to_string()))?
-            .ok_or_else(|| {
-                CodexErr::Fatal("identified input history became unsupported".to_string())
-            })?;
-        Ok(!input_acceptance_states(&history.items, self.thread_id)
+        let history = match live.load_input_acceptance_history().await {
+            Ok(Some(history)) => history.items,
+            Ok(None) => {
+                return Err(CodexErr::Fatal(
+                    "identified input history became unsupported".to_string(),
+                ));
+            }
+            Err(error) => return Err(CodexErr::Fatal(error.to_string())),
+        };
+        Ok(!input_acceptance_states(&history, self.thread_id)
             .map_err(CodexErr::Fatal)?
             .iter()
             .any(|state| state.acceptance.turn_id == turn_id && state.terminal))

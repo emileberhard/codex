@@ -177,7 +177,9 @@ impl<'a> LineageWalk<'a> {
                         bounds
                             .read_history_page_bounds(&path, requested_thread_id)
                             .await?;
-                        if store.config.sqlite.prefers_rollback_journal().await {
+                        if !bounds.legacy_root
+                            && store.config.sqlite.prefers_rollback_journal().await
+                        {
                             super::super::thread_history_materialization::materialize_to_sqlite(
                                 store, rollout_id, &path,
                             )

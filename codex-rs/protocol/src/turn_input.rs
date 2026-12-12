@@ -311,8 +311,10 @@ pub enum PromptCacheTtl {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TurnStartOptions {
     /// Opaque client ID for a new turn or recovery of that same turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_turn_id: Option<String>,
     /// Fallback workspace kind for the new turn's model requests and analytics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inferred_workspace_kind: Option<String>,
     /// Source classification for this request. Recorded on new turns and captured
     /// as input provenance when steering, without changing the active turn's trigger.
@@ -322,10 +324,12 @@ pub struct TurnStartOptions {
     pub final_output_json_schema: Option<Value>,
     /// Direct-only tool namespaces for a new turn. Omission inherits the thread's
     /// configuration. An empty list clears it for this turn. Ignored when steering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_only_tool_namespaces: Option<Vec<String>>,
     /// Service tier for a new turn, without changing the thread's preference.
     pub service_tier: Option<String>,
     /// Lifetime requested for new Responses prompt cache entries during this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache_ttl: Option<PromptCacheTtl>,
     /// Parent turn lineage recorded if this request starts a new turn.
     pub parent_turn_id: Option<String>,
@@ -338,6 +342,7 @@ pub struct TurnStartOptions {
     pub cyber_access_program: Option<CyberAccessProgram>,
     /// Client attribution copied when spawning a child. Applied only to its initial
     /// turn; later parent updates do not change this snapshot.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub inherited_client_metadata: HashMap<String, String>,
 }
 

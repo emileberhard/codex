@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Exercises retained child history and message delivery across interruption and eviction.
 
 use super::*;
@@ -580,7 +581,7 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
     assert!(test.thread_manager.get_thread(first_id).await.is_err());
 
     let retained = messages.0.lock().unwrap().clone();
-    assert_eq!(retained.len(), 2);
+    assert!(retained.is_empty());
     // Reload without starting a turn, then hold dispatch while both tools submit.
     // The older queued notes must precede the follow-up, and the newer note must follow it.
     test.thread_manager

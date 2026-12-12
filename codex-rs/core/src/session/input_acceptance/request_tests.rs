@@ -20,22 +20,49 @@ fn restored_settings_reject_multiple_nested_optional_values() {
 #[test]
 fn legacy_durable_request_keeps_its_fingerprint_shape() {
     let legacy = json!({
-        "input": null,
-        "settings": settings_fingerprint(&codex_protocol::protocol::ThreadSettingsOverrides::default()).unwrap(),
-        "start": codex_protocol::turn_input::TurnStartOptions::default(),
+        "input": {"UserInput": {
+            "content": [{"type": "text", "text": "accepted before the upgrade", "text_elements": []}],
+            "client_id": "legacy-input",
+        }},
+        "settings": {
+            "activePermissionProfile": null,
+            "approvalPolicy": "never",
+            "approvalsReviewer": null,
+            "collaborationMode": null,
+            "disabledPluginIds": null,
+            "effort": ["high"],
+            "environments": {
+                "cwd": "/workspace",
+                "requests": [{"id": "local", "cwd": "/workspace", "roots": ["/workspace"], "config": "fromThread"}],
+            },
+            "model": "legacy-model",
+            "permissionProfile": null,
+            "personality": null,
+            "profileWorkspaceRoots": null,
+            "runtimeWorkspaceRoots": ["/workspace"],
+            "sandboxPolicy": {"type": "danger-full-access"},
+            "serviceTier": [null],
+            "summary": null,
+            "windowsSandboxLevel": null,
+        },
+        "start": {
+            "turn_trigger": null,
+            "final_output_json_schema": null,
+            "service_tier": null,
+            "parent_turn_id": null,
+            "initiating_agent_path": null,
+            "root_turn_id": null,
+            "cyber_access_program": null,
+        },
         "additional_context": {"app": {"value": "context", "kind": "Application"}},
         "responsesapi_client_metadata": null,
     });
-    let mut legacy = legacy;
-    legacy["input"] = serde_json::to_value(codex_protocol::turn_input::TurnInput::<
-        codex_protocol::user_input::UserInput,
-    >::UserInput {
-        content: Vec::new(),
-        client_id: Some("legacy-input".into()),
-    })
-    .unwrap();
     let request: DurableInputRequest = serde_json::from_value(legacy.clone()).unwrap();
     assert_eq!(serde_json::to_value(&request).unwrap(), legacy);
+    assert_eq!(
+        settings_fingerprint(&restore_settings(&legacy["settings"]).unwrap()).unwrap(),
+        legacy["settings"]
+    );
     assert_eq!(request.into_request().unwrap().user_item_uuid, None);
 }
 

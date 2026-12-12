@@ -640,7 +640,7 @@ pub(crate) fn apply_live_thread_settings(
     config_snapshot: &ThreadConfigSnapshot,
 ) {
     thread.extra = Some(codex_app_server_protocol::ThreadExtra {
-        service_tier: config_snapshot.service_tier.clone(),
+        service_tier: config_snapshot.selected_service_tier.clone(),
     });
     apply_thread_view_settings(
         thread,
