@@ -7,7 +7,7 @@ connection-owned external authentication, captured viewed image snapshots, and
 per-thread provider model catalogs. The upstream LICENSE and NOTICE remain
 unchanged. Non-comment formats carry the modification notice in a sibling
 `.license` file. The listed SQL migrations and generated protocol and config
-schema files carry their modification notice here to preserve
+schema files and test snapshots carry their modification notice here to preserve
 deployed migration checksums and generator-owned output bytes.
 
 The managed runtime omits AWS SDK browser-login credentials until its optional
@@ -77,7 +77,9 @@ by an older runtime keeps its fingerprint across an upgrade.
 Request copies of model-owned instructions replace upstream's file-link guidance
 with absolute `file:///` Markdown links; persisted and caller-authored
 instructions are unchanged. Context snapshots recognize the rewritten bundled
-prompts as model instructions.
+prompts as model instructions. Snapshots reflect the file-link guidance, including
+the switch to an explicit catalog on resume, and the placement of checkpointed
+mail before the next environment update.
 
 - `.gitignore.license`
 - `.gitignore`
@@ -358,6 +360,16 @@ prompts as model instructions.
 - `codex-rs/core/tests/suite/remote_models.rs`
 - `codex-rs/core/tests/suite/resume_warning.rs`
 - `codex-rs/core/tests/suite/sqlite_state.rs`
+- `codex-rs/core/tests/suite/snapshots/all__suite__executor_discovery_v2__v2_discovery_invalidation.snap`
+- `codex-rs/core/tests/suite/snapshots/all__suite__executor_discovery_v2__v2_discovery_readiness.snap`
+- `codex-rs/core/tests/suite/snapshots/all__suite__executor_discovery_v2__v2_discovery_readiness_failure.snap`
+- `codex-rs/core/tests/suite/snapshots/all__suite__model_visible_layout__model_visible_layout_resume_override_matches_rollout_model.snap`
+- `codex-rs/core/tests/suite/snapshots/all__suite__model_visible_layout__model_visible_layout_resume_with_personality_change.snap`
+- `codex-rs/core/tests/suite/snapshots/all__suite__scenarios__agent_eviction__idle_eviction_followup.snap`
+- `codex-rs/core/tests/suite/snapshots/all__suite__scenarios__indexed_search_rollout_request_context.snap`
+- `codex-rs/core/tests/suite/snapshots/all__suite__scenarios__injected_agent_mail__injected_agent_message_interrupting_sampling_survives_mid_turn_compaction.snap`
+- `codex-rs/core/tests/suite/snapshots/all__suite__scenarios__mxc__preferred_mxc_permissions.snap`
+- `codex-rs/core/tests/suite/snapshots/all__suite__scenarios__shared_instructions__shared_instructions_update_running_descendants.snap`
 - `codex-rs/core/tests/suite/turn_input_submission.rs`
 - `codex-rs/core/tests/suite/view_image.rs`
 - `codex-rs/diagnostics/src/lib.rs`

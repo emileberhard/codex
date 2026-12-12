@@ -194,12 +194,13 @@ async fn queued_mail_and_cancelled_eviction_keep_worker_ownership() -> Result<()
     })
     .await;
 
+    let late_message = "must not disappear behind shutdown";
     let delivery = mount_root_collaboration_call(
         &server,
         "send during eviction",
         "late-mail",
         "send_message",
-        json!({ "target": "first", "message": "must not disappear behind shutdown" }),
+        json!({ "target": "first", "message": late_message }),
     )
     .await;
     let send = test.submit_turn("send during eviction");
@@ -228,7 +229,7 @@ async fn queued_mail_and_cancelled_eviction_keep_worker_ownership() -> Result<()
             matches!(
                 item,
                 RolloutItem::InterAgentCommunication(mail)
-                    if mail.content.contains("must not disappear behind shutdown")
+                    if mail.encrypted_content.as_deref() == Some(late_message)
             )
         })
         .count();

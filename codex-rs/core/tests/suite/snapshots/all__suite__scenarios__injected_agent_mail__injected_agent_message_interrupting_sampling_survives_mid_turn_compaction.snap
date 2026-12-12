@@ -15,7 +15,7 @@ Scenario: An injected agent message that interrupts sampling is included in the 
     - Communicate with the user by streaming thinking & responses, and by making & updating plans.
     - Emit function calls to run terminal commands and apply patches. Depending on how this specific run is ... More on this in the "Sandbox and approvals" section. [hash=31cf026fa7b25d6d]
 
-    <OMITTED 180 LINES; ~3987 TOKENS; hash=dd34d4527287c62a>
+    <OMITTED 175 LINES; ~3912 TOKENS; hash=943442ea439190b4>
     ## Shell commands
 
     When using the shell, you must adhere to the following guidelines:
@@ -42,7 +42,7 @@ Scenario: An injected agent message that interrupts sampling is included in the 
     - Communicate with the user by streaming thinking & responses, and by making & updating plans.
     - Emit function calls to run terminal commands and apply patches. Depending on how this specific run is ... More on this in the "Sandbox and approvals" section. [hash=31cf026fa7b25d6d]
 
-    <OMITTED 180 LINES; ~3987 TOKENS; hash=dd34d4527287c62a>
+    <OMITTED 175 LINES; ~3912 TOKENS; hash=943442ea439190b4>
     ## Shell commands
 
     When using the shell, you must adhere to the following guidelines:
@@ -72,7 +72,7 @@ Scenario: An injected agent message that interrupts sampling is included in the 
     - Communicate with the user by streaming thinking & responses, and by making & updating plans.
     - Emit function calls to run terminal commands and apply patches. Depending on how this specific run is ... More on this in the "Sandbox and approvals" section. [hash=31cf026fa7b25d6d]
 
-    <OMITTED 180 LINES; ~3987 TOKENS; hash=dd34d4527287c62a>
+    <OMITTED 175 LINES; ~3912 TOKENS; hash=943442ea439190b4>
     ## Shell commands
 
     When using the shell, you must adhere to the following guidelines:

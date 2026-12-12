@@ -88,9 +88,9 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 -- request 9 (turn) --
 10:message/assistant:
     Mira owns the API migration.
-11:message/user:
+11:agent_message
+12:message/user:
     <ENVIRONMENT_CONTEXT>
-12:agent_message
 13:agent_message
 -- request 10 (turn) --
 14:function_call/client_echo:{"message":"I will continue with Mira using the new API."}
