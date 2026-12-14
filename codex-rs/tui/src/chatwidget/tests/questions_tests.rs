@@ -1007,6 +1007,7 @@ async fn desktop_async_answer_dismisses_only_its_question_and_preserves_the_othe
         let item = AppServerThreadItemPayload::UserMessage {
             id: "answer".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: reply,
                 text_elements: Vec::new(),

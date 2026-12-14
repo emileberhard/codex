@@ -66,7 +66,13 @@ fn gateway_dictation_audio_trim_preserves_words_across_serialized_history() {
         (1, codex_history::DictationAlternate("first".into())),
         (2, codex_history::DictationAlternate("second".into())),
     ]);
-    let mut items = vec![serde_json::from_value(serde_json::to_value(envelope).unwrap()).unwrap()];
+    let stored = serde_json::to_vec(&codex_history::RolloutItem::ResponseItem(envelope)).unwrap();
+    let codex_history::RolloutItem::ResponseItem(envelope) =
+        serde_json::from_slice(&stored).unwrap()
+    else {
+        panic!("expected response history item");
+    };
+    let mut items = vec![envelope];
     apply_edits(&mut items, BTreeMap::from([(0, vec![1])]));
     assert_eq!(
         serde_json::to_value(&items[0].item).unwrap()["content"]

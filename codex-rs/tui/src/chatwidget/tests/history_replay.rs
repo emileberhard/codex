@@ -139,6 +139,7 @@ async fn replayed_failed_turns_preserve_overload_warnings_between_retries() {
             AppServerThreadItemPayload::UserMessage {
                 id: item_id.to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![AppServerUserInput::Text {
                     text: prompt.to_string(),
                     text_elements: Vec::new(),
@@ -421,6 +422,7 @@ async fn replayed_nested_review_prompts_do_not_render_or_seed_composer_history()
     let user_message = |id: &str, text: &str| AppServerThreadItemPayload::UserMessage {
         id: id.to_string(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![AppServerUserInput::Text {
             text: text.to_string(),
             text_elements: Vec::new(),
@@ -1077,6 +1079,7 @@ async fn prompt_edit_stops_streaming_without_submitting_queued_input() {
             ThreadItem::untimed(AppServerThreadItemPayload::UserMessage {
                 id: "voice-steer".to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "<realtime_delegation><input>voice input</input></realtime_delegation>"
                         .to_string(),

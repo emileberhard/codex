@@ -18,7 +18,6 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::MAX_PROMPT_AUDIO_INPUT_BYTES;
-use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::user_input::DictationAudio;
 use codex_protocol::user_input::UserInput;

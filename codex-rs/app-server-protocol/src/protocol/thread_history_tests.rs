@@ -559,6 +559,7 @@ fn ignores_user_message_item_lifecycle_events() {
             item: CoreTurnItem::UserMessage(CoreUserMessageItem {
                 id: "user-item-id".to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: Vec::new(),
             }),
             started_at_ms: 0,
@@ -856,9 +857,14 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
 }
 
 #[test]
-fn preserves_user_message_client_id_from_legacy_event() {
+fn preserves_user_message_client_id_and_dictation_delivery_from_legacy_event() {
     let turn_id = "turn-1";
     let thread_id = ThreadId::new();
+    let delivery = Some(vec![codex_protocol::items::DictationDelivery {
+        ordinal: 0,
+        mode: codex_protocol::items::DictationDeliveryMode::Text,
+        reason: Some("missing".to_owned()),
+    }]);
     let events = vec![
         turn_started(turn_id),
         EventMsg::ItemStarted(ItemStartedEvent {
@@ -867,6 +873,7 @@ fn preserves_user_message_client_id_from_legacy_event() {
             item: CoreTurnItem::UserMessage(CoreUserMessageItem {
                 id: "user-item-id".to_string(),
                 client_id: Some("client-message-1".to_string()),
+                rc_dictation_delivery: None,
                 content: vec![codex_protocol::user_input::UserInput::Text {
                     text: "hello".into(),
                     text_elements: Vec::new(),
@@ -877,6 +884,7 @@ fn preserves_user_message_client_id_from_legacy_event() {
         EventMsg::UserMessage(UserMessageEvent {
             client_id: Some("client-message-1".to_string()),
             message: "hello".into(),
+            rc_dictation_delivery: delivery.clone(),
             images: None,
             text_elements: Vec::new(),
             local_images: Vec::new(),
@@ -896,7 +904,7 @@ fn preserves_user_message_client_id_from_legacy_event() {
         [ThreadItem::untimed(ThreadItemPayload::UserMessage {
             id: "item-1".into(),
             client_id: Some("client-message-1".to_string()),
-            rc_dictation_delivery: None,
+            rc_dictation_delivery: delivery,
             content: vec![UserInput::Text {
                 text: "hello".into(),
                 text_elements: Vec::new(),

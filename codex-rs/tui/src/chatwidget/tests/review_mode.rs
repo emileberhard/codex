@@ -185,6 +185,7 @@ async fn live_app_server_review_prompt_item_is_not_rendered() {
             AppServerThreadItemPayload::UserMessage {
                 id: "review-prompt".to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![AppServerUserInput::Text {
                     text: "Review the code changes against the base branch 'main'.".to_string(),
                     text_elements: Vec::new(),
@@ -474,6 +475,7 @@ async fn identical_steer_receipts_only_acknowledge_the_matching_submission() {
             AppServerThreadItemPayload::UserMessage {
                 id: client_id.to_string(),
                 client_id: Some(client_id.to_string()),
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "continue".to_string(),
                     text_elements: Vec::new(),

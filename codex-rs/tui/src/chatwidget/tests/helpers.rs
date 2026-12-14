@@ -917,6 +917,7 @@ pub(super) fn replay_user_message_inputs(
         AppServerThreadItemPayload::UserMessage {
             id: item_id.to_string(),
             client_id: None,
+            rc_dictation_delivery: None,
             content,
         },
         "turn-1".to_string(),
@@ -1160,6 +1161,7 @@ pub(super) fn complete_user_message_for_inputs(
             AppServerThreadItemPayload::UserMessage {
                 id: item_id.to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content,
             },
             /*started_at_ms*/ None,
