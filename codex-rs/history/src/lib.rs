@@ -97,6 +97,21 @@ impl std::fmt::Debug for DictationAlternate {
     }
 }
 
+fn deserialize_dictation_alternates<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<usize, DictationAlternate>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    BTreeMap::<String, DictationAlternate>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(index, alternate)| {
+            let index = index.parse().map_err(D::Error::custom)?;
+            Ok((index, alternate))
+        })
+        .collect()
+}
+
 /// Metadata owned by the Codex harness and persisted with a response item.
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -136,7 +151,11 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline_audio_transcripts: Vec<Option<Arc<str>>>,
 
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_dictation_alternates"
+    )]
     pub dictation_alternates: BTreeMap<usize, DictationAlternate>,
 
     /// Tool audio file IDs whose completed speech did not fit the transcript budget.
