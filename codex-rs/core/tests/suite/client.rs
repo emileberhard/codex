@@ -4786,7 +4786,6 @@ async fn gateway_dictation_has_one_model_representation_and_readable_history(
     )
     .await;
     let test = test_codex()
-        .with_model("gpt-5.5")
         .with_model_info_override("gpt-5.5", move |model| {
             model
                 .input_modalities
@@ -4800,6 +4799,7 @@ async fn gateway_dictation_has_one_model_representation_and_readable_history(
                 .input_modalities
                 .retain(|modality| *modality != InputModality::Audio);
         })
+        .with_model("gpt-5.5")
         .build_with_auto_env(&server)
         .await?;
     let temp_dir = tempfile::tempdir()?;
