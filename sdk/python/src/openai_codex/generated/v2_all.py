@@ -1278,6 +1278,19 @@ class DesktopOnboardingEntrypoint(RootModel[Literal["life_sciences"]]):
     root: Literal["life_sciences"]
 
 
+class DictationAudio(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    sha256: str
+    text: str
+
+
+class DictationDeliveryMode(Enum):
+    audio = "audio"
+    text = "text"
+
+
 class InputTextDynamicToolCallOutputContentItem(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -7425,6 +7438,7 @@ class LocalAudioUserInput(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    dictation: DictationAudio | None = None
     path: str
     type: Annotated[Literal["localAudio"], Field(title="LocalAudioUserInputType")]
 
@@ -9137,6 +9151,15 @@ class DaemonToolContext(BaseModel):
     thread_id: Annotated[str, Field(alias="threadId")]
     tool_call_id: Annotated[str, Field(alias="toolCallId")]
     turn_id: Annotated[str, Field(alias="turnId")]
+
+
+class DictationDelivery(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    mode: DictationDeliveryMode
+    ordinal: Annotated[int, Field(ge=0)]
+    reason: str | None = None
 
 
 class ExperimentalFeature(BaseModel):
@@ -11324,6 +11347,9 @@ class UserMessageThreadItem(BaseModel):
     ] = None
     content: list[UserInput]
     id: str
+    rc_dictation_delivery: Annotated[
+        list[DictationDelivery] | None, Field(alias="rcDictationDelivery")
+    ] = None
     started_at_ms: Annotated[
         int | None,
         Field(
