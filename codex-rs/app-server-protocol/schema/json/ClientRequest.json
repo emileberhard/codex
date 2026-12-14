@@ -832,6 +832,21 @@
       ],
       "type": "string"
     },
+    "DictationAudio": {
+      "properties": {
+        "sha256": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "text"
+      ],
+      "type": "object"
+    },
     "DynamicToolNamespaceTool": {
       "oneOf": [
         {
@@ -6643,6 +6658,16 @@
         },
         {
           "properties": {
+            "dictation": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DictationAudio"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "path": {
               "type": "string"
             },

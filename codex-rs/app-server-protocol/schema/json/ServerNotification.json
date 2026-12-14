@@ -1412,6 +1412,51 @@
       ],
       "type": "string"
     },
+    "DictationAudio": {
+      "properties": {
+        "sha256": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "text"
+      ],
+      "type": "object"
+    },
+    "DictationDelivery": {
+      "properties": {
+        "mode": {
+          "$ref": "#/definitions/DictationDeliveryMode"
+        },
+        "ordinal": {
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "ordinal"
+      ],
+      "type": "object"
+    },
+    "DictationDeliveryMode": {
+      "enum": [
+        "audio",
+        "text"
+      ],
+      "type": "string"
+    },
     "DynamicToolCallOutputContentItem": {
       "oneOf": [
         {
@@ -5047,6 +5092,15 @@
             "id": {
               "type": "string"
             },
+            "rcDictationDelivery": {
+              "items": {
+                "$ref": "#/definitions/DictationDelivery"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "type": {
               "enum": [
                 "userMessage"
@@ -7669,6 +7723,16 @@
         },
         {
           "properties": {
+            "dictation": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/DictationAudio"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "path": {
               "type": "string"
             },

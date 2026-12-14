@@ -15,6 +15,12 @@
       ],
       "description": "Absolute path to the server's $CODEX_HOME directory."
     },
+    "dictationAudioV1": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "platformFamily": {
       "description": "Platform family for the running app-server target, for example `\"unix\"` or `\"windows\"`.",
       "type": "string"

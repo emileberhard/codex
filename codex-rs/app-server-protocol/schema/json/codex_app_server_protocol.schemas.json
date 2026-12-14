@@ -3697,6 +3697,12 @@
           ],
           "description": "Absolute path to the server's $CODEX_HOME directory."
         },
+        "dictationAudioV1": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "platformFamily": {
           "description": "Platform family for the running app-server target, for example `\"unix\"` or `\"windows\"`.",
           "type": "string"
@@ -11796,6 +11802,51 @@
       "DesktopOnboardingEntrypoint": {
         "enum": [
           "life_sciences"
+        ],
+        "type": "string"
+      },
+      "DictationAudio": {
+        "properties": {
+          "sha256": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "text"
+        ],
+        "type": "object"
+      },
+      "DictationDelivery": {
+        "properties": {
+          "mode": {
+            "$ref": "#/definitions/v2/DictationDeliveryMode"
+          },
+          "ordinal": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mode",
+          "ordinal"
+        ],
+        "type": "object"
+      },
+      "DictationDeliveryMode": {
+        "enum": [
+          "audio",
+          "text"
         ],
         "type": "string"
       },
@@ -24554,6 +24605,15 @@
               "id": {
                 "type": "string"
               },
+              "rcDictationDelivery": {
+                "items": {
+                  "$ref": "#/definitions/v2/DictationDelivery"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
               "type": {
                 "enum": [
                   "userMessage"
@@ -29909,6 +29969,16 @@
           },
           {
             "properties": {
+              "dictation": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/v2/DictationAudio"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "path": {
                 "type": "string"
               },
