@@ -788,6 +788,25 @@ fn build_compacted_history_with_limit(
             if remaining == 0 {
                 break;
             }
+            let mut projected;
+            let message = if message
+                .harness_metadata
+                .is_some_and(|meta| !meta.dictation_alternates.is_empty())
+            {
+                projected = ResponseItemEnvelope {
+                    item: message.original.clone(),
+                    metadata: message.harness_metadata.cloned(),
+                };
+                crate::dictation::replace_selected(&mut projected, |_| true);
+                let Some(message) =
+                    compacted_user_message(&projected.item, projected.metadata.as_ref())
+                else {
+                    continue;
+                };
+                message
+            } else {
+                message
+            };
             let tokens = approx_token_count(&message.message);
             let ResponseItem::Message {
                 id,

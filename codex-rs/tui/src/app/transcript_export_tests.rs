@@ -67,6 +67,7 @@ fn transcript_export_excludes_hidden_review_prompts_and_nested_duplicates() {
     let user = |id: &str, text: &str| ThreadItemPayload::UserMessage {
         id: id.to_string(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: text.to_string(),
             text_elements: Vec::new(),

@@ -34,6 +34,7 @@ fn receipt_preserves_submission_identity_image_and_app_mention() {
             protocol::ThreadItemPayload::UserMessage {
                 id: "item-1".into(),
                 client_id: Some("submission-1".into()),
+                rc_dictation_delivery: None,
                 content: vec![
                     protocol::UserInput::Image {
                         image: protocol::ImageReference::File {

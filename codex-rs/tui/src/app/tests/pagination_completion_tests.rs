@@ -70,6 +70,7 @@ pub(super) async fn completed_history_app(
             TurnItem::UserMessage(UserMessageItem {
                 id: format!("prompt-{index}"),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![CoreUserInput::Text {
                     text: format!("{name} prompt"),
                     text_elements: Vec::new(),

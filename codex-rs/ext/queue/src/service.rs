@@ -609,7 +609,11 @@ async fn prepare_queued_user_input(mut input: TurnInput) -> Result<TurnInput, Qu
     let actual_chars: usize = content
         .iter()
         .filter_map(|item| match item {
-            UserInput::Text { text, .. } => Some(text.chars().count()),
+            UserInput::Text { text, .. }
+            | UserInput::LocalAudio {
+                dictation: Some(codex_protocol::user_input::DictationAudio { text, .. }),
+                ..
+            } => Some(text.chars().count()),
             _ => None,
         })
         .sum();
@@ -620,7 +624,11 @@ async fn prepare_queued_user_input(mut input: TurnInput) -> Result<TurnInput, Qu
     if !content.iter().any(|item| {
         matches!(
             item,
-            UserInput::LocalImage { .. } | UserInput::LocalAudio { .. }
+            UserInput::LocalImage { .. }
+                | UserInput::LocalAudio {
+                    dictation: None,
+                    ..
+                }
         )
     }) {
         return Ok(input);
@@ -680,7 +688,8 @@ fn queued_input_payload(
     metadata: Option<&HashMap<String, String>>,
     client_turn_id: Option<&str>,
 ) -> Result<String, QueueServiceError> {
-    if metadata.is_none() && client_turn_id.is_none() {
+    let has_dictation = matches!(input, TurnInput::UserInput { content, .. } if content.iter().any(|item| matches!(item, UserInput::LocalAudio { dictation: Some(_), .. })));
+    if !has_dictation && metadata.is_none() && client_turn_id.is_none() {
         return Ok(serde_json::to_string(input)?);
     }
     let mut payload = serde_json::to_value(input)?;
@@ -691,6 +700,13 @@ fn queued_input_payload(
     if let Some(client_turn_id) = client_turn_id {
         payload["UserInput"]["client_turn_id"] = client_turn_id.into();
     }
+    if has_dictation
+        && let Some(input) = payload
+            .as_object_mut()
+            .and_then(|object| object.remove("UserInput"))
+    {
+        payload["DictatedUserInput"] = input;
+    }
     Ok(serde_json::to_string(&payload)?)
 }
 
@@ -699,6 +715,14 @@ impl TryFrom<QueuedUserSubmissionRecord> for QueuedItem {
 
     fn try_from(record: QueuedUserSubmissionRecord) -> Result<Self, Self::Error> {
         let mut payload: serde_json::Value = serde_json::from_str(&record.payload)?;
+        if let Some(object) = payload.as_object_mut()
+            && let Some(input) = object.remove("DictatedUserInput")
+        {
+            if !object.is_empty() {
+                return Err(QueueServiceError::InvalidInput);
+            }
+            object.insert("UserInput".to_owned(), input);
+        }
         let (metadata, client_turn_id) = if let Some(input) = payload
             .get_mut("UserInput")
             .and_then(serde_json::Value::as_object_mut)

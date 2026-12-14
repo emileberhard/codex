@@ -301,6 +301,7 @@ impl ChatWidget {
                             id,
                             client_id,
                             content,
+                            ..
                         } => {
                             let prompt = client_id.as_ref().unwrap_or(id);
                             order.prompts.insert(prompt.clone(), order.last_end);
@@ -735,6 +736,7 @@ impl ChatWidget {
                 id,
                 content,
                 client_id,
+                ..
             } => {
                 if !from_replay {
                     self.hold_cloud_steer_retry(&turn_id, client_id.as_deref());

@@ -1034,6 +1034,7 @@ async fn shared_overview_keeps_rows_and_replays_changes_over_stale_reads() -> Re
             ThreadItemPayload::UserMessage {
                 id: "prompt".into(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![codex_app_server_protocol::UserInput::Text {
                     text: "Current request".into(),
                     text_elements: Vec::new(),

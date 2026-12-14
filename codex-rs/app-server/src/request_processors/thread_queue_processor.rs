@@ -343,7 +343,7 @@ fn submission_into_turn_input(
     cwd: &Path,
 ) -> Result<TurnInput, JSONRPCErrorError> {
     for item in &mut input {
-        if let UserInput::LocalImage { path, .. } | UserInput::LocalAudio { path } = item
+        if let UserInput::LocalImage { path, .. } | UserInput::LocalAudio { path, .. } = item
             && path.is_relative()
         {
             let resolved = cwd.join(&*path);

@@ -56,6 +56,7 @@ async fn initialize_uses_client_info_name_as_originator() -> Result<()> {
         anyhow::bail!("expected initialize response, got {message:?}");
     };
     let InitializeResponse {
+        dictation_audio_v1,
         user_agent,
         codex_home: response_codex_home,
         platform_family,
@@ -64,6 +65,7 @@ async fn initialize_uses_client_info_name_as_originator() -> Result<()> {
 
     assert!(user_agent.starts_with("codex_vscode/"));
     assert_eq!(response_codex_home, expected_codex_home);
+    assert_eq!(dictation_audio_v1, Some(true));
     assert_eq!(platform_family, std::env::consts::FAMILY);
     assert_eq!(platform_os, std::env::consts::OS);
     Ok(())
@@ -168,6 +170,7 @@ async fn initialize_respects_originator_override_env_var() -> Result<()> {
         anyhow::bail!("expected initialize response, got {message:?}");
     };
     let InitializeResponse {
+        dictation_audio_v1,
         user_agent,
         codex_home: response_codex_home,
         platform_family,
@@ -176,6 +179,7 @@ async fn initialize_respects_originator_override_env_var() -> Result<()> {
 
     assert!(user_agent.starts_with("codex_originator_via_env_var/"));
     assert_eq!(response_codex_home, expected_codex_home);
+    let _ = dictation_audio_v1;
     assert_eq!(platform_family, std::env::consts::FAMILY);
     assert_eq!(platform_os, std::env::consts::OS);
     Ok(())

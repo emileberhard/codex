@@ -1436,6 +1436,7 @@ fn input_for_extensions<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> V
             | TurnInput::InterAgentCommunication(_) => None,
         })
         .flatten()
+        .filter(|input| !matches!(input, ResolvedUserInput::Dictation { .. }))
         .map(ResolvedUserInput::to_user_input)
         .collect()
 }

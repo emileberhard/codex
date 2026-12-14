@@ -563,6 +563,7 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
         entry(ThreadItemPayload::UserMessage {
             id: id.into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: text.into(),
                 text_elements: Vec::new(),

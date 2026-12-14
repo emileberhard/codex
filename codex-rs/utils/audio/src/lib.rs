@@ -16,11 +16,15 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::formats::FormatId;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::formats::TrackType;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::FORMAT_ID_ISOMP4;
 use symphonia::core::formats::well_known::FORMAT_ID_MKV;
+use symphonia::core::formats::well_known::FORMAT_ID_MP3;
+use symphonia::core::formats::well_known::FORMAT_ID_OGG;
+use symphonia::core::formats::well_known::FORMAT_ID_WAVE;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use tracing::warn;
@@ -250,7 +254,7 @@ pub fn cached_audio_sample_count(audio_url: &str) -> Option<u64> {
 fn cached_audio_samples(audio_url: &str) -> Option<AudioSamples> {
     AUDIO_DURATION_CACHE.get_or_init(sha1_digest(audio_url.as_bytes()), || {
         let (mime, bytes) = decode_audio(audio_url).ok()?;
-        if let Some(samples) = decoded_sample_count(mime, &bytes) {
+        if let Some(samples) = decoded_sample_count(mime, &bytes, /*expected_format*/ None) {
             return Some(AudioSamples::Probed(samples));
         }
         if mime == "audio/wav" {
@@ -263,7 +267,7 @@ fn cached_audio_samples(audio_url: &str) -> Option<AudioSamples> {
 /// Estimates the number of decoded 24 kHz samples without caching.
 pub fn audio_sample_count(audio_url: &str) -> Option<u64> {
     let (mime, bytes) = decode_audio(audio_url).ok()?;
-    decoded_sample_count(mime, &bytes)
+    decoded_sample_count(mime, &bytes, /*expected_format*/ None)
 }
 
 // Round once, after scaling the container time base. A round trip through
@@ -313,7 +317,23 @@ fn short_pcm16_riff_samples(bytes: &[u8]) -> Option<u64> {
     ))
 }
 
-fn decoded_sample_count(canonical_mime: &str, bytes: &[u8]) -> Option<u64> {
+pub fn validated_audio_sample_count(mime: &str, bytes: &[u8]) -> Option<u64> {
+    let format = match mime {
+        "audio/wav" => FORMAT_ID_WAVE,
+        "audio/mp4" => FORMAT_ID_ISOMP4,
+        "audio/mpeg" => FORMAT_ID_MP3,
+        "audio/webm" => FORMAT_ID_MKV,
+        "audio/ogg" => FORMAT_ID_OGG,
+        _ => return None,
+    };
+    decoded_sample_count(mime, bytes, Some(format))
+}
+
+fn decoded_sample_count(
+    canonical_mime: &str,
+    bytes: &[u8],
+    expected_format: Option<FormatId>,
+) -> Option<u64> {
     let media_source: MediaSourceStream<'_> =
         MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
@@ -330,6 +350,9 @@ fn decoded_sample_count(canonical_mime: &str, bytes: &[u8]) -> Option<u64> {
             return None;
         }
     };
+    if expected_format.is_some_and(|expected| format.format_info().format != expected) {
+        return None;
+    }
     let track = format.default_track(TrackType::Audio)?;
     let timing = track.time_base.zip(track.duration).or_else(|| {
         format
@@ -401,7 +424,10 @@ pub struct PreparedAudio {
 
 impl PreparedAudio {
     pub fn token_count(&self, audio_url: &str) -> usize {
-        token_count_from_samples(audio_url, decoded_sample_count(self.mime, &self.bytes))
+        token_count_from_samples(
+            audio_url,
+            decoded_sample_count(self.mime, &self.bytes, /*expected_format*/ None),
+        )
     }
 }
 

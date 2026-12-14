@@ -273,6 +273,7 @@ fn item_to_cells(
         ThreadItemPayload::UserMessage {
             id,
             client_id,
+            rc_dictation_delivery,
             content,
         } => {
             if content.iter().any(|input| {
@@ -289,6 +290,7 @@ fn item_to_cells(
             let item = UserMessageItem {
                 id,
                 client_id,
+                rc_dictation_delivery,
                 content: content
                     .into_iter()
                     .map(codex_app_server_protocol::UserInput::into_core)

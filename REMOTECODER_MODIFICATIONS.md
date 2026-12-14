@@ -520,3 +520,20 @@ Owned files: `codex-rs/codex-api/src/endpoint/realtime_websocket/{methods.rs,pro
 `thread/fork` accepts the experimental `lastItemId` together with `lastTurnId` on paginated threads. The store resolves the item's first completed version in the visible lineage and requires the model-visible assistant `ResponseItem` with the same ID on the very next rollout ordinal; the fork boundary ends after that record, so nothing later is inherited. Anything else is an invalid request, never a substituted boundary: missing `lastTurnId`, legacy history, unknown or non-assistant items, unfinished messages, tool-produced messages and providers that omit or change response IDs. The running source turn is only read under the existing writer guard. Every paginated fork whose boundary falls inside an open turn also re-prepends that turn's persisted `TurnStarted` when the model-context scan started after it at a compaction, so the cut turn always reads as interrupted. No stored history or SQLite schema changes.
 
 Owned files: `codex-rs/thread-store/src/local/{mid_turn_fork.rs,mid_turn_fork_tests.rs}` and `codex-rs/app-server/tests/suite/v2/thread_fork_through_item_tests.rs`; `paginated_fork.rs` carries the boundary arm and the shared turn-start fix. No upstream issue or PR has been submitted.
+
+## Paired dictation input
+
+The app-server advertises `dictationAudioV1` for the matched gateway. Local
+dictation inputs retain their path, display text and digest through queueing
+and accepted-input recovery. Queue rows with pairs use the `DictatedUserInput`
+storage discriminator. Older runtimes reject these rows and may discard them
+during queue drain. Before rollback, resolve all queued and in-flight accepted
+dictations. An executing turn verifies its local file and chooses one
+representation for each clip. Transcript alternatives remain in harness
+history and replace the clip when prompt projection omits its audio. User
+history records joined text and initial delivery without carrying clip bytes.
+
+The runtime implementation is under `codex-rs/core/src/dictation.rs` and
+`codex-rs/core/src/context/dictation_guidance.rs`. Companion changes update typed
+user inputs, durable queue handling, history and compaction projection, and
+generated app-server protocol fixtures. No upstream issue or PR has been filed.

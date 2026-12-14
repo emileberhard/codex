@@ -5683,6 +5683,7 @@ mod tests {
                             codex_app_server_protocol::ThreadItemPayload::UserMessage {
                                 id: "user-1".to_string(),
                                 client_id: None,
+                                rc_dictation_delivery: None,
                                 content: vec![codex_app_server_protocol::UserInput::Text {
                                     text: "hello from history".to_string(),
                                     text_elements: Vec::new(),

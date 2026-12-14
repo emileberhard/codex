@@ -359,6 +359,21 @@ pub(super) fn project_file_audio(
         if keep.iter().all(|keep| *keep) {
             return true;
         }
+        if let Some(meta) = &mut envelope.metadata
+            && !meta.dictation_alternates.is_empty()
+        {
+            let positions = keep
+                .iter()
+                .scan(0, |removed, &keep| {
+                    *removed += usize::from(!keep);
+                    Some(*removed)
+                })
+                .collect::<Vec<_>>();
+            meta.dictation_alternates = std::mem::take(&mut meta.dictation_alternates)
+                .into_iter()
+                .map(|(index, alternate)| (index - positions[index], alternate))
+                .collect();
+        }
         retain_aligned(content, &keep);
         if let Some(metadata) = internal_chat_message_metadata_passthrough {
             if let Some(kinds) = &mut metadata.content_item_kinds {

@@ -730,6 +730,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
                     CoreTurnItem::UserMessage(UserMessageItem {
                         id: "user-1".to_string(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: vec![
                             codex_protocol::user_input::UserInput::Text {
                                 text: "Nee".to_string(),
@@ -749,6 +750,7 @@ async fn thread_search_occurrences_reads_paginated_projection() -> Result<()> {
                     CoreTurnItem::UserMessage(UserMessageItem {
                         id: "steer-1".to_string(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: vec![codex_protocol::user_input::UserInput::Text {
                             text: "steer [label](https://example.com/needle)".to_string(),
                             text_elements: vec![TextElement::new(ByteRange { start: 0, end: 5 }, /*placeholder*/ None)],
@@ -1212,6 +1214,7 @@ async fn thread_read_loaded_reads_stored_title_and_requested_history_without_rol
             },
             UserInput::LocalAudio {
                 path: "recording.wav".into(),
+                dictation: None,
             },
         ]
     );
@@ -1384,6 +1387,7 @@ async fn cold_resume_pages_inherited_history_when_active_ancestor_is_short() -> 
             CoreTurnItem::UserMessage(UserMessageItem {
                 id: "user-1".to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: Vec::new(),
             }),
         ),
@@ -2292,6 +2296,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
                     CoreTurnItem::UserMessage(UserMessageItem {
                         id: "user-1".to_string(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: Vec::new(),
                     }),
                 ),
@@ -2301,6 +2306,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
                     CoreTurnItem::UserMessage(UserMessageItem {
                         id: "steer-1".to_string(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: Vec::new(),
                     }),
                 ),
@@ -2325,6 +2331,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
                     CoreTurnItem::UserMessage(UserMessageItem {
                         id: "steer-1".to_string(),
                         client_id: Some("updated-steer".to_string()),
+                        rc_dictation_delivery: None,
                         content: Vec::new(),
                     }),
                 ),
@@ -2346,6 +2353,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
                     CoreTurnItem::UserMessage(UserMessageItem {
                         id: "user-2".to_string(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: Vec::new(),
                     }),
                 ),
@@ -2368,11 +2376,13 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
             ThreadItemPayload::UserMessage {
                 id: "user-1".to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: Vec::new(),
             },
             ThreadItemPayload::UserMessage {
                 id: "steer-1".to_string(),
                 client_id: Some("updated-steer".to_string()),
+                rc_dictation_delivery: None,
                 content: Vec::new(),
             },
             ThreadItemPayload::AgentMessage {
@@ -2406,6 +2416,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
         items: vec![ThreadItemPayload::UserMessage {
             id: "user-2".to_string(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: Vec::new(),
         }]
         .into_iter()
@@ -2580,6 +2591,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
                 ThreadItemPayload::UserMessage {
                     id: "user-1".to_string(),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content: Vec::new(),
                 },
                 ThreadItemPayload::AgentMessage {
@@ -2682,6 +2694,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
                 payload: ThreadItemPayload::UserMessage {
                     id: "user-1".to_string(),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content: Vec::new(),
                 },
                 started_at_ms: Some(0),
@@ -2822,6 +2835,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
                     payload: ThreadItemPayload::UserMessage {
                         id: "steer-1".to_string(),
                         client_id: Some("updated-steer".to_string()),
+                        rc_dictation_delivery: None,
                         content: Vec::new(),
                     },
                     started_at_ms: Some(0),

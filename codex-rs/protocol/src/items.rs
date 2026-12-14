@@ -99,6 +99,28 @@ pub struct UserMessageItem {
     #[ts(optional)]
     pub client_id: Option<String>,
     pub content: Vec<UserInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rc_dictation_delivery: Option<Vec<DictationDelivery>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct DictationDelivery {
+    pub ordinal: usize,
+    pub mode: DictationDeliveryMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, TS, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum DictationDeliveryMode {
+    Audio,
+    Text,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]
@@ -577,7 +599,9 @@ impl UserMessageItem {
         Self {
             id: new_item_id(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: content.to_vec(),
+            rc_dictation_delivery: None,
         }
     }
 
@@ -729,7 +753,10 @@ impl UserMessageItem {
         self.content
             .iter()
             .filter_map(|c| match c {
-                UserInput::LocalAudio { path } => Some(path.clone()),
+                UserInput::LocalAudio {
+                    path,
+                    dictation: None,
+                } => Some(path.clone()),
                 _ => None,
             })
             .collect()
@@ -907,6 +934,7 @@ mod tests {
             },
             UserInput::LocalAudio {
                 path: std::path::PathBuf::from("local.wav"),
+                dictation: None,
             },
         ]);
 

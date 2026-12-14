@@ -61,6 +61,7 @@ async fn cloud_recovery_fills_an_earlier_gap_without_replacing_the_active_copy()
     let prompt = |id: &str, text: &str| ThreadItemPayload::UserMessage {
         id: id.into(),
         client_id: (!matches!(id, "legacy-echo" | "server-only")).then(|| id.into()),
+        rc_dictation_delivery: None,
         content: vec![codex_app_server_protocol::UserInput::Text {
             text: text.into(),
             text_elements: Vec::new(),
@@ -2755,6 +2756,7 @@ async fn cloud_interrupt_retries_only_the_discarded_steer_after_handoff() {
         let legacy = || ThreadItemPayload::UserMessage {
             id: "legacy".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![codex_app_server_protocol::UserInput::Text {
                 text: "change direction".into(),
                 text_elements: Vec::new(),
@@ -2809,6 +2811,7 @@ async fn cloud_interrupt_retries_only_the_discarded_steer_after_handoff() {
                 ThreadItemPayload::UserMessage {
                     id: "item-1".into(),
                     client_id: Some("steer-1".into()),
+                    rc_dictation_delivery: None,
                     content: Vec::new(),
                 },
                 "turn-1".into(),
@@ -3757,6 +3760,7 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
                         ThreadItemPayload::UserMessage {
                             id: format!("recovered-{client_user_message_id}"),
                             client_id: echo_client_id.then(|| client_user_message_id.clone()),
+                            rc_dictation_delivery: None,
                             content: receipt.clone(),
                         },
                     )],

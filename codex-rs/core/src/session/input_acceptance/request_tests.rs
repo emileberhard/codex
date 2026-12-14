@@ -118,6 +118,7 @@ fn resolved_input_projects_back_to_the_submitted_client_form() {
         },
         UserInput::LocalAudio {
             path: "/nonexistent/remotecoder/dictation.wav".into(),
+            dictation: None,
         },
         UserInput::Skill {
             name: "review".into(),

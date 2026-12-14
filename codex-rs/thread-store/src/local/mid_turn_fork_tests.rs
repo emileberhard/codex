@@ -116,6 +116,7 @@ async fn through_item_refuses_boundaries_it_cannot_honor_exactly() {
     let user_item = TurnItem::UserMessage(UserMessageItem {
         id: "user-item".to_string(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: Vec::new(),
     });
     items.push(item_started(thread_id, "turn-1", user_item.clone()));

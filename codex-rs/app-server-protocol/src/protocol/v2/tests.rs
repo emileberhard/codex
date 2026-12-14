@@ -3325,6 +3325,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
     let user_item = TurnItem::UserMessage(UserMessageItem {
         id: "user-1".to_string(),
         client_id: Some("client-message-1".to_string()),
+        rc_dictation_delivery: None,
         content: vec![
             CoreUserInput::Text {
                 text: "hello".to_string(),
@@ -3352,6 +3353,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             },
             CoreUserInput::LocalAudio {
                 path: PathBuf::from("local/audio.mp3"),
+                dictation: None,
             },
             CoreUserInput::Skill {
                 name: "skill-creator".to_string(),
@@ -3369,6 +3371,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         ThreadItemPayload::UserMessage {
             id: "user-1".to_string(),
             client_id: Some("client-message-1".to_string()),
+            rc_dictation_delivery: None,
             content: vec![
                 UserInput::Text {
                     text: "hello".to_string(),
@@ -3396,6 +3399,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
                 },
                 UserInput::LocalAudio {
                     path: PathBuf::from("local/audio.mp3"),
+                    dictation: None,
                 },
                 UserInput::Skill {
                     name: "skill-creator".to_string(),
@@ -4103,10 +4107,12 @@ fn user_input_into_core_preserves_media_fields() {
     assert_eq!(
         UserInput::LocalAudio {
             path: PathBuf::from("local/audio.mp3"),
+            dictation: None,
         }
         .into_core(),
         CoreUserInput::LocalAudio {
             path: PathBuf::from("local/audio.mp3"),
+            dictation: None,
         }
     );
 }

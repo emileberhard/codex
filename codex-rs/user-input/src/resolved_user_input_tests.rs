@@ -58,6 +58,7 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
         },
         UserInput::LocalAudio {
             path: audio_path.clone(),
+            dictation: None,
         },
         UserInput::LocalImage {
             path: path.clone(),

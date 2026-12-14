@@ -1312,6 +1312,7 @@ mod tests {
                 ThreadItemPayload::UserMessage {
                     id: "voice-marker".into(),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content: vec![UserInput::Text {
                     text:
                         "<realtime_delegation><input>spoken follow-up</input></realtime_delegation>"

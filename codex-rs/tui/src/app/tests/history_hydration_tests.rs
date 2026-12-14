@@ -79,6 +79,7 @@ async fn history_fixture(
                 item: TurnItem::UserMessage(UserMessageItem {
                     id: format!("item-{index}-{item}"),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content: vec![CoreUserInput::Text {
                         text: format!("prompt {index} {item}"),
                         text_elements: Vec::new(),

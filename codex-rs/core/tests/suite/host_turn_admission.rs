@@ -266,7 +266,10 @@ async fn steered_audio_keeps_bytes_captured_while_admission_is_pending() -> Resu
     let submission = test
         .codex
         .steer_turn(
-            TurnInputRequest::user_input(vec![UserInput::LocalAudio { path: path.clone() }]),
+            TurnInputRequest::user_input(vec![UserInput::LocalAudio {
+                path: path.clone(),
+                dictation: None,
+            }]),
             turn_id.clone(),
         )
         .await?;

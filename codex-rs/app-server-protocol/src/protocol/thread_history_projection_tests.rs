@@ -143,6 +143,7 @@ fn projects_completed_canonical_turn_items() {
     let user_item = TurnItem::UserMessage(UserMessageItem {
         id: "user-1".to_string(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: "hello".to_string(),
             text_elements: Vec::new(),
@@ -194,6 +195,7 @@ fn projects_optional_completed_item_lifecycle_timestamps() {
     let item = TurnItem::UserMessage(UserMessageItem {
         id: "user-1".to_string(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: Vec::new(),
     });
 

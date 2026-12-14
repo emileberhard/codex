@@ -582,6 +582,7 @@ async fn interrupt_after_steer_commit_follows_the_displayed_preview() -> Result<
                         ThreadItemPayload::UserMessage {
                             id: "user".into(),
                             client_id: Some(client_id),
+                            rc_dictation_delivery: None,
                             content,
                         },
                         /*started_at_ms*/ None,

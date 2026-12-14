@@ -400,6 +400,7 @@ pub(crate) fn strip_audio_when_unsupported(
     }
 
     for envelope in items.iter_mut() {
+        crate::dictation::replace_selected(envelope, |_| true);
         match &mut envelope.item {
             ResponseItem::Message { .. } => {
                 let Some(mut content) = to_annotated_content(&mut envelope.item) else {

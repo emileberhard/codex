@@ -107,6 +107,7 @@ pub(super) fn item_summary(item: cloud::ItemSummary) -> Option<protocol::ThreadI
         } => protocol::ThreadItemPayload::UserMessage {
             id,
             client_id,
+            rc_dictation_delivery: None,
             content: content
                 .into_iter()
                 .map(|item| match item {

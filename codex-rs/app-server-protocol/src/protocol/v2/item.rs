@@ -327,6 +327,9 @@ pub enum ThreadItemPayload {
         id: String,
         client_id: Option<String>,
         content: Vec<UserInput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        rc_dictation_delivery: Option<Vec<codex_protocol::items::DictationDelivery>>,
     },
     #[serde(rename_all = "camelCase")]
     #[ts(rename_all = "camelCase")]
@@ -970,6 +973,7 @@ impl From<CoreTurnItem> for ThreadItemPayload {
             CoreTurnItem::UserMessage(user) => Self::UserMessage {
                 id: user.id,
                 client_id: user.client_id,
+                rc_dictation_delivery: user.rc_dictation_delivery,
                 content: user.content.into_iter().map(UserInput::from).collect(),
             },
             CoreTurnItem::HookPrompt(hook_prompt) => Self::HookPrompt {

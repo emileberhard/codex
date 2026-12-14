@@ -46,7 +46,13 @@ pub enum UserInput {
         audio: AudioReference,
     },
     /// Local audio attachment provided by path.
-    LocalAudio { path: std::path::PathBuf },
+    LocalAudio {
+        #[debug(skip)]
+        path: std::path::PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        dictation: Option<DictationAudio>,
+    },
 
     /// Skill selected by the user (name + path to SKILL.md).
     Skill {
@@ -58,6 +64,15 @@ pub enum UserInput {
     /// `path` identifies the exact mention target, for example
     /// `app://<connector-id>` or `plugin://<plugin-name>@<marketplace-name>`.
     Mention { name: String, path: String },
+}
+
+#[derive(derive_more::Debug, Clone, Deserialize, Serialize, PartialEq, Eq, TS, JsonSchema)]
+#[ts(export_to = "v2/")]
+pub struct DictationAudio {
+    #[debug(skip)]
+    pub text: String,
+    #[debug(skip)]
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, TS, JsonSchema)]

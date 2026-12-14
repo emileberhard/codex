@@ -945,6 +945,7 @@ async fn enqueue_primary_thread_session_replays_turns_before_initial_prompt_subm
             vec![ThreadItemPayload::UserMessage {
                 id: "user-1".to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![AppServerUserInput::Text {
                     text: "earlier prompt".to_string(),
                     text_elements: Vec::new(),
@@ -1858,6 +1859,7 @@ async fn replay_thread_snapshot_does_not_submit_queue_before_replay_catches_up()
                         ThreadItemPayload::UserMessage {
                             id: "accepted".into(),
                             client_id: Some(client_id),
+                            rc_dictation_delivery: None,
                             content: vec![UserInput::Text {
                                 text: "accepted steer".into(),
                                 text_elements: Vec::new(),
@@ -5375,6 +5377,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
                     ThreadItemPayload::UserMessage {
                         id: prompt.to_string(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: vec![UserInput::Text {
                             text: prompt.to_string(),
                             text_elements: Vec::new(),
@@ -8256,6 +8259,7 @@ async fn side_thread_snapshot_hides_forked_parent_transcript() {
         vec![ThreadItemPayload::UserMessage {
             id: "parent-user".to_string(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![AppServerUserInput::Text {
                 text: "parent prompt should stay hidden".to_string(),
                 text_elements: Vec::new(),
@@ -9796,6 +9800,7 @@ async fn app_server_thread_replacement_clears_previous_transcript_before_replay(
                 vec![ThreadItemPayload::UserMessage {
                     id: "next-user".to_string(),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content: vec![AppServerUserInput::Text {
                         text: "Next thread prompt".to_string(),
                         text_elements: Vec::new(),
@@ -11731,6 +11736,7 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
                 item: TurnItem::UserMessage(UserMessageItem {
                     id: format!("user-{turn_id}"),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content,
                 }),
                 started_at_ms: None,
@@ -12151,6 +12157,7 @@ async fn replay_thread_snapshot_replays_turn_history_in_order() {
                     items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
                         id: "user-1".to_string(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: vec![AppServerUserInput::Text {
                             text: "first prompt".to_string(),
                             text_elements: Vec::new(),
@@ -12171,6 +12178,7 @@ async fn replay_thread_snapshot_replays_turn_history_in_order() {
                         ThreadItem::untimed(ThreadItemPayload::UserMessage {
                             id: "user-2".to_string(),
                             client_id: None,
+                            rc_dictation_delivery: None,
                             content: vec![AppServerUserInput::Text {
                                 text: "third prompt".to_string(),
                                 text_elements: Vec::new(),
@@ -12324,6 +12332,7 @@ async fn refreshed_snapshot_session_persists_resumed_turns() {
         vec![ThreadItemPayload::UserMessage {
             id: "user-1".to_string(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![AppServerUserInput::Text {
                 text: "restored prompt".to_string(),
                 text_elements: Vec::new(),

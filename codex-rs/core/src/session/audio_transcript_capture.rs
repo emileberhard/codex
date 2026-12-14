@@ -85,13 +85,32 @@ impl Session {
                 capture_user_audio(&provider, envelope, &rejected)
                     .map_err(std::io::Error::other)?;
             }
+            let pairs = envelope
+                .metadata
+                .as_ref()
+                .map(|meta| &meta.dictation_alternates);
+            let standalone_inline = envelope.item.audio_parts().any(|(index, audio)| {
+                matches!(audio, AudioReference::Inline { .. })
+                    && pairs.is_none_or(|pairs| !pairs.contains_key(&index))
+            });
             let cancellation = turn.input_audio_cancellation();
-            let resolve = prepare(&provider, turn, &envelope.item, &cancellation).await;
+            let resolve = if standalone_inline {
+                prepare(&provider, turn, &envelope.item, &cancellation).await
+            } else {
+                None
+            };
             let ResponseItem::Message { content, .. } = &mut envelope.item else {
                 continue;
             };
             let Some(resolve) = resolve else {
-                codex_utils_audio::prepare_message_content(content, drop);
+                for (index, part) in content.iter_mut().enumerate() {
+                    if pairs.is_none_or(|pairs| !pairs.contains_key(&index)) {
+                        codex_utils_audio::prepare_message_content(
+                            std::slice::from_mut(part),
+                            drop,
+                        );
+                    }
+                }
                 if let Some(meta) = &mut envelope.metadata
                     && !meta.file_audio_transcripts.is_empty()
                 {
@@ -105,12 +124,27 @@ impl Session {
                 continue;
             };
             let mut parts = std::mem::take(content);
-            let (prepared, recordings) = tokio::task::spawn_blocking(move || {
+            let paired_slots = pairs
+                .into_iter()
+                .flat_map(|pairs| pairs.keys().copied())
+                .collect::<BTreeSet<_>>();
+            let (prepared, recordings, standalone_slots) = tokio::task::spawn_blocking(move || {
                 let mut recordings = Vec::new();
-                codex_utils_audio::prepare_message_content(&mut parts, |clip| {
-                    recordings.push(clip)
-                });
-                (parts, recordings)
+                let mut standalone_slots = Vec::new();
+                for (index, part) in parts.iter_mut().enumerate() {
+                    if paired_slots.contains(&index) {
+                        standalone_slots.push(false);
+                    } else {
+                        codex_utils_audio::prepare_message_content(
+                            std::slice::from_mut(part),
+                            |clip| {
+                                recordings.push(clip);
+                                standalone_slots.push(true);
+                            },
+                        );
+                    }
+                }
+                (parts, recordings, standalone_slots)
             })
             .await
             .map_err(std::io::Error::other)?;
@@ -129,7 +163,13 @@ impl Session {
             envelope
                 .metadata
                 .get_or_insert_default()
-                .inline_audio_transcripts = transcripts;
+                .inline_audio_transcripts = {
+                let mut transcripts = transcripts.into_iter();
+                standalone_slots
+                    .into_iter()
+                    .map(|standalone| standalone.then(|| transcripts.next().flatten()).flatten())
+                    .collect()
+            };
         }
         Ok(self
             .prepare_history_media(turn, model, items, HistorySource::Client)

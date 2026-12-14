@@ -52,12 +52,14 @@ pub(in crate::local) async fn first_user_preview(
             if let ThreadItemPayload::UserMessage {
                 id,
                 client_id,
+                rc_dictation_delivery,
                 content,
             } = serde_json::from_str(&json).map_err(thread_history_error)?
             {
                 let user = UserMessageItem {
                     id,
                     client_id,
+                    rc_dictation_delivery,
                     content: content.into_iter().map(UserInput::into_core).collect(),
                 };
                 if let Some(preview) = user_message_preview(&user.as_legacy_user_message_event()) {

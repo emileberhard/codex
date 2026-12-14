@@ -137,6 +137,7 @@ async fn observation_keeps_lineage_and_lifecycle_before_enrichment() {
                     TurnItem::UserMessage(UserMessageItem {
                         id: "user-command".into(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: Vec::new(),
                     }),
                 ),

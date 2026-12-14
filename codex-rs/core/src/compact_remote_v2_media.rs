@@ -73,6 +73,7 @@ pub(super) fn truncate_message_to_token_budget(
     image_budget: RetainedImageBudget,
     audio_durations: &FileAudioDurations,
 ) -> Option<ResponseItemEnvelope> {
+    crate::dictation::replace_selected(&mut envelope, |_| true);
     let mut content = to_annotated_content(&mut envelope.item)?;
     let mut remaining = max_tokens;
     let mut retained = Vec::with_capacity(content.len());

@@ -159,6 +159,7 @@ fn serializes_local_audio_user_input_with_label_and_data_url() -> Result<()> {
 
         let item = user_message(vec![UserInput::LocalAudio {
             path: audio_path.clone(),
+            dictation: None,
         }]);
 
         assert_eq!(
@@ -197,6 +198,7 @@ fn replaces_unsupported_local_audio_format_with_placeholder() -> Result<()> {
 
     let item = user_message(vec![UserInput::LocalAudio {
         path: audio_path.clone(),
+        dictation: None,
     }]);
 
     assert_eq!(
@@ -220,7 +222,10 @@ fn replaces_unsupported_local_audio_format_with_placeholder() -> Result<()> {
 fn replaces_unreadable_local_audio_with_placeholder() {
     let audio_path = PathBuf::from("missing.wav");
 
-    let item = user_message(vec![UserInput::LocalAudio { path: audio_path }]);
+    let item = user_message(vec![UserInput::LocalAudio {
+        path: audio_path,
+        dictation: None,
+    }]);
 
     let ResponseInputItem::Message { content, .. } = item else {
         panic!("expected message response");
@@ -385,6 +390,7 @@ fn mixed_remote_and_local_audio_share_label_sequence() -> Result<()> {
         },
         UserInput::LocalAudio {
             path: local_path.clone(),
+            dictation: None,
         },
     ]);
 

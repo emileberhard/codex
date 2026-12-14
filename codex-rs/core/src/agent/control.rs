@@ -816,7 +816,7 @@ pub(crate) fn render_input_preview(input: &[UserInput]) -> String {
                 format!("[local_image:{}]", path.display())
             }
             UserInput::Audio { .. } => "[audio]".to_string(),
-            UserInput::LocalAudio { path } => {
+            UserInput::LocalAudio { path, .. } => {
                 format!("[local_audio:{}]", path.display())
             }
             UserInput::Skill { name, path, .. } => {

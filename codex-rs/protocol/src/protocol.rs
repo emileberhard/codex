@@ -3100,6 +3100,9 @@ pub struct UserMessageEvent {
     pub source_item: Option<LegacyItemSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rc_dictation_delivery: Option<Vec<crate::items::DictationDelivery>>,
     pub message: String,
     /// Image URLs sourced from `UserInput::Image`. These are safe
     /// to replay in legacy UI history events and correspond to images sent to
@@ -6778,6 +6781,7 @@ mod tests {
             },
             crate::user_input::UserInput::LocalAudio {
                 path: local_audio_path.clone(),
+                dictation: None,
             },
         ]);
         item.client_id = Some("client-message-1".to_string());

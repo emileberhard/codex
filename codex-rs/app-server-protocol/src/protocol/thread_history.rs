@@ -649,6 +649,7 @@ impl ThreadHistoryBuilder {
                 ThreadItemPayload::UserMessage {
                     id: source.id.clone(),
                     client_id: payload.client_id.clone(),
+                    rc_dictation_delivery: payload.rc_dictation_delivery.clone(),
                     content,
                 },
                 Some(LegacyItemSlot {
@@ -661,6 +662,7 @@ impl ThreadHistoryBuilder {
             self.push_item_in_current_turn(ThreadItemPayload::UserMessage {
                 id,
                 client_id: payload.client_id.clone(),
+                rc_dictation_delivery: payload.rc_dictation_delivery.clone(),
                 content,
             });
         }
@@ -1989,7 +1991,10 @@ impl ThreadHistoryBuilder {
                 .local_audio
                 .iter()
                 .cloned()
-                .map(|path| UserInput::LocalAudio { path }),
+                .map(|path| UserInput::LocalAudio {
+                    path,
+                    dictation: None,
+                }),
         );
         content
     }

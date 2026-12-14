@@ -84,6 +84,7 @@ async fn check_reasoning_replay(attached: bool, heading: &str) {
                 store.push_notification(ServerNotification::ItemStarted(ItemStartedNotification::new(thread_id.to_string(), turn.id.clone(), ThreadItemPayload::UserMessage {
                         id: "voice-handoff".into(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: vec![AppServerUserInput::Text {
                             text: "<realtime_delegation><input>spoken follow-up</input></realtime_delegation>".into(),
                             text_elements: Vec::new(),
@@ -234,6 +235,7 @@ fn evicted_voice_delegation_marker_still_suppresses_private_replay() {
     let voice_request = ThreadItemPayload::UserMessage {
         id: "user".into(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![codex_app_server_protocol::UserInput::Text {
             text: "<realtime_delegation><input>question</input></realtime_delegation>".into(),
             text_elements: Vec::new(),
@@ -350,6 +352,7 @@ fn saved_voice_turn_suppresses_reasoning_without_hiding_typed_reasoning() {
     let voice_request = ThreadItemPayload::UserMessage {
         id: "voice-request".into(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![codex_app_server_protocol::UserInput::Text {
             text: "<realtime_delegation><input>question</input></realtime_delegation>".into(),
             text_elements: Vec::new(),
@@ -401,6 +404,7 @@ fn snapshot_keeps_typed_output_before_voice_handoff_in_the_same_turn() {
     let marker = ThreadItemPayload::UserMessage {
         id: "voice".into(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![codex_app_server_protocol::UserInput::Text {
             text: "<realtime_delegation><input>question</input></realtime_delegation>".into(),
             text_elements: Vec::new(),
@@ -485,6 +489,7 @@ fn snapshot_keeps_typed_item_completed_after_voice_handoff() {
     let marker = ThreadItemPayload::UserMessage {
         id: "voice".into(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![codex_app_server_protocol::UserInput::Text {
             text: "<realtime_delegation><input>question</input></realtime_delegation>".into(),
             text_elements: Vec::new(),
@@ -573,6 +578,7 @@ async fn voice_handoff_replay_keeps_public_reasoning_and_hides_private_reasoning
     store.push_notification(start(ThreadItemPayload::UserMessage {
         id: "user".into(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![AppServerUserInput::Text {
             text: "<realtime_delegation><input>question</input></realtime_delegation>".into(),
             text_elements: Vec::new(),

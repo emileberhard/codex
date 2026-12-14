@@ -276,6 +276,7 @@ fn item_completion_persistence_depends_on_history_mode() {
         item: TurnItem::UserMessage(UserMessageItem {
             id: "item".to_string(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: Vec::new(),
         }),
         started_at_ms: Some(0),

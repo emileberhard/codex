@@ -138,11 +138,15 @@ pub(super) fn user_message_item(
         event
             .local_audio
             .into_iter()
-            .map(|path| UserInput::LocalAudio { path }),
+            .map(|path| UserInput::LocalAudio {
+                path,
+                dictation: None,
+            }),
     );
     Ok(TurnItem::UserMessage(UserMessageItem {
         id: next_item_id()?,
         client_id: event.client_id,
+        rc_dictation_delivery: event.rc_dictation_delivery,
         content,
     }))
 }

@@ -1420,7 +1420,7 @@ fn turn_summary(turn: &Turn, include_outputs: bool, output_chars: usize) -> Valu
                     UserInput::Audio {
                         audio: AudioReference::File { file_id, .. },
                     } => json!({"type": "audio", "fileId": file_id}),
-                    UserInput::LocalAudio { path } => json!({"type": "localAudio", "path": path}),
+                    UserInput::LocalAudio { path, .. } => json!({"type": "localAudio", "path": path}),
                     UserInput::Skill { name, path } => json!({"type": "skill", "name": name, "path": path}),
                     UserInput::Mention { name, path } => json!({"type": "mention", "name": name, "path": path}),
                 }).collect::<Vec<_>>()

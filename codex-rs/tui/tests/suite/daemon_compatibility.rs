@@ -64,6 +64,7 @@ impl FeatureOverride {
         )?;
         let listener = UnixListener::bind(socket.as_path())?;
         let initialize = InitializeResponse {
+            dictation_audio_v1: None,
             user_agent: "daemon-test/0.0.0".into(),
             codex_home: home.path().try_into()?,
             platform_family: std::env::consts::FAMILY.into(),

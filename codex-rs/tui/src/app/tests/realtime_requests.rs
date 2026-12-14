@@ -65,6 +65,7 @@ pub(super) fn test_user_message(id: &str, text: &str) -> ThreadItemPayload {
     ThreadItemPayload::UserMessage {
         id: id.into(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: text.into(),
             text_elements: Vec::new(),
@@ -1083,6 +1084,7 @@ async fn buffered_voice_items_reconcile_captions_after_thread_switch() {
         ThreadItemPayload::UserMessage {
             id: "user-item".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: "<realtime_delegation><input>buffered question</input></realtime_delegation>"
                     .into(),
@@ -1166,6 +1168,7 @@ async fn unrendered_buffered_items_do_not_consume_retained_captions() {
     let user_item = |id: &str, text: &str| ThreadItemPayload::UserMessage {
         id: id.into(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: format!("<realtime_delegation><input>{text}</input></realtime_delegation>"),
             text_elements: Vec::new(),

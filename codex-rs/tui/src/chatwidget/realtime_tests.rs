@@ -84,6 +84,7 @@ fn user_item(text: &str) -> ThreadItemPayload {
     ThreadItemPayload::UserMessage {
         id: format!("user-{text}"),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: text.to_string(),
             text_elements: Vec::new(),

@@ -109,6 +109,7 @@ impl UserMessageItem {
                 last: true,
             }),
             client_id: self.client_id.clone(),
+            rc_dictation_delivery: self.rc_dictation_delivery.clone(),
             message: self.message(),
             images: Some(self.image_urls()),
             image_details: self.image_details(),

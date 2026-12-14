@@ -88,6 +88,15 @@ pub struct GuardianMcpHandoff {
     pub recipient: Option<codex_protocol::AgentPath>,
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, JsonSchema)]
+pub struct DictationAlternate(pub Arc<str>);
+
+impl std::fmt::Debug for DictationAlternate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DictationAlternate")
+    }
+}
+
 /// Metadata owned by the Codex harness and persisted with a response item.
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -126,6 +135,9 @@ pub struct CodexHarnessMetadata {
     /// Never sent to the parent model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline_audio_transcripts: Vec<Option<Arc<str>>>,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dictation_alternates: BTreeMap<usize, DictationAlternate>,
 
     /// Tool audio file IDs whose completed speech did not fit the transcript budget.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]

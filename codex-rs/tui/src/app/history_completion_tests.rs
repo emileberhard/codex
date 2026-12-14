@@ -25,6 +25,7 @@ fn turn(id: &str, status: TurnStatus, item_ids: &[&str]) -> Turn {
             .map(|id| ThreadItemPayload::UserMessage {
                 id: id.to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: Vec::new(),
             })
             .map(ThreadItem::untimed)

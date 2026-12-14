@@ -239,6 +239,7 @@ fn builds_multiple_turns_with_reasoning_items() {
         ThreadItemPayload::UserMessage {
             id: "item-1".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![
                 UserInput::Text {
                     text: "First turn".into(),
@@ -283,6 +284,7 @@ fn builds_multiple_turns_with_reasoning_items() {
         ThreadItemPayload::UserMessage {
             id: "item-4".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: "Second turn".into(),
                 text_elements: Vec::new(),
@@ -420,6 +422,7 @@ fn rebuilds_user_message_attachments_from_legacy_events() {
         UserMessageEvent {
             source_item: None,
             client_id: None,
+            rc_dictation_delivery: None,
             message: "inspect these".into(),
             images: Some(vec!["https://example.com/image.png".into()]),
             image_details: vec![Some(ImageDetail::Original)],
@@ -444,6 +447,7 @@ fn rebuilds_user_message_attachments_from_legacy_events() {
         ThreadItemPayload::UserMessage {
             id: "item-1".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![
                 UserInput::Text {
                     text: "inspect these".into(),
@@ -472,6 +476,7 @@ fn rebuilds_user_message_attachments_from_legacy_events() {
                 },
                 UserInput::LocalAudio {
                     path: local_audio_path,
+                    dictation: None,
                 },
             ],
         }
@@ -497,6 +502,7 @@ fn incomplete_image_order_falls_back_to_legacy_order() {
         ThreadItemPayload::UserMessage {
             id: "item-1".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![
                 UserInput::Image {
                     image: ImageReference::Inline {
@@ -572,6 +578,7 @@ fn ignores_user_message_item_lifecycle_events() {
         ThreadItemPayload::UserMessage {
             id: "item-1".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: "hello".into(),
                 text_elements: Vec::new(),
@@ -889,6 +896,7 @@ fn preserves_user_message_client_id_from_legacy_event() {
         [ThreadItem::untimed(ThreadItemPayload::UserMessage {
             id: "item-1".into(),
             client_id: Some("client-message-1".to_string()),
+            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: "hello".into(),
                 text_elements: Vec::new(),
@@ -997,6 +1005,7 @@ fn replays_file_backed_image_generation_end_events_into_turn_history() {
                     ThreadItem::untimed(ThreadItemPayload::UserMessage {
                         id: "item-1".into(),
                         client_id: None,
+                        rc_dictation_delivery: None,
                         content: vec![UserInput::Text {
                             text: "generate an image".into(),
                             text_elements: Vec::new(),
@@ -1134,6 +1143,7 @@ fn marks_turn_as_interrupted_when_aborted() {
         ThreadItemPayload::UserMessage {
             id: "item-1".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: "Please do the thing".into(),
                 text_elements: Vec::new(),
@@ -1161,6 +1171,7 @@ fn marks_turn_as_interrupted_when_aborted() {
         ThreadItemPayload::UserMessage {
             id: "item-3".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: "Let's try again".into(),
                 text_elements: Vec::new(),
@@ -1234,6 +1245,7 @@ fn drops_last_turns_on_thread_rollback() {
             &ThreadItemPayload::UserMessage {
                 id: "item-1".into(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "First".into(),
                     text_elements: Vec::new(),
@@ -1256,6 +1268,7 @@ fn drops_last_turns_on_thread_rollback() {
             &ThreadItemPayload::UserMessage {
                 id: "item-3".into(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "Third".into(),
                     text_elements: Vec::new(),
@@ -1330,6 +1343,7 @@ fn uses_explicit_turn_boundaries_for_mid_turn_steering() {
             &ThreadItemPayload::UserMessage {
                 id: "item-1".into(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "Start".into(),
                     text_elements: Vec::new(),
@@ -1338,6 +1352,7 @@ fn uses_explicit_turn_boundaries_for_mid_turn_steering() {
             &ThreadItemPayload::UserMessage {
                 id: "item-2".into(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "Steer".into(),
                     text_elements: Vec::new(),
@@ -2030,6 +2045,7 @@ fn drops_late_turn_scoped_item_for_unknown_turn_id() {
         ThreadItemPayload::UserMessage {
             id: "item-2".into(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: "second".into(),
                 text_elements: Vec::new(),
@@ -2263,6 +2279,7 @@ fn patch_apply_begin_updates_active_turn_snapshot_with_file_change() {
             &ThreadItemPayload::UserMessage {
                 id: "item-1".into(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "apply patch".into(),
                     text_elements: Vec::new(),
@@ -2321,6 +2338,7 @@ fn apply_patch_approval_request_updates_active_turn_snapshot_with_file_change() 
             &ThreadItemPayload::UserMessage {
                 id: "item-1".into(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "apply patch".into(),
                     text_elements: Vec::new(),
@@ -2429,6 +2447,7 @@ fn late_turn_complete_with_embedded_error_preserves_active_turn() {
                 items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
                     id: "item-1".into(),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content: vec![UserInput::Text {
                         text: "first".into(),
                         text_elements: Vec::new(),
@@ -2455,6 +2474,7 @@ fn late_turn_complete_with_embedded_error_preserves_active_turn() {
                 items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
                     id: "item-2".into(),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content: vec![UserInput::Text {
                         text: "second".into(),
                         text_elements: Vec::new(),
@@ -2785,6 +2805,7 @@ fn out_of_turn_error_does_not_create_or_fail_a_turn() {
             items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
                 id: "item-1".into(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "hello".into(),
                     text_elements: Vec::new(),
@@ -2878,6 +2899,7 @@ fn turn_complete_with_embedded_error_marks_turn_failed() {
             items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
                 id: "item-1".into(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: vec![UserInput::Text {
                     text: "retry me".into(),
                     text_elements: Vec::new(),
@@ -3143,6 +3165,7 @@ fn changed_rollout_item_reports_new_item_snapshot() {
                 item: ThreadItem::untimed(ThreadItemPayload::UserMessage {
                     id: "item-1".into(),
                     client_id: Some("client-message-1".into()),
+                    rc_dictation_delivery: None,
                     content: vec![UserInput::Text {
                         text: "hello".into(),
                         text_elements: Vec::new(),

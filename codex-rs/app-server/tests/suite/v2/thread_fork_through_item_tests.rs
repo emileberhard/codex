@@ -318,6 +318,7 @@ fn user_input(thread_id: ThreadId, id: &str) -> RolloutItem {
         item: TurnItem::UserMessage(UserMessageItem {
             id: id.to_string(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![codex_protocol::user_input::UserInput::Text {
                 text: format!("{id} question"),
                 text_elements: Vec::new(),

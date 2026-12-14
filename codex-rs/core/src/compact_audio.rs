@@ -42,7 +42,7 @@ pub(crate) use retry::Recovery;
 pub(crate) use retry::combined_limit;
 pub(crate) use retry::retry_compaction;
 
-const MAX_HYDRATED_AUDIO_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_HYDRATED_AUDIO_BYTES: u64 = crate::dictation::MAX_REQUEST_AUDIO_BYTES;
 
 pub(crate) fn applies(turn: &TurnContext, modalities: &[InputModality]) -> bool {
     turn.provider.info().is_openai() && modalities.contains(&InputModality::Audio)
@@ -146,6 +146,18 @@ fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
         let Some(parts) = edits.get(&position) else {
             return true;
         };
+        let ordinary_parts = parts
+            .iter()
+            .copied()
+            .filter(|index| {
+                envelope
+                    .metadata
+                    .as_ref()
+                    .is_none_or(|meta| !meta.dictation_alternates.contains_key(index))
+            })
+            .collect::<Vec<_>>();
+        crate::dictation::replace_selected(envelope, |index| parts.contains(&index));
+        let parts = ordinary_parts;
         // Budget edits address content parts, including files and text. Match
         // them to inline-only transcript slots before the part indices change.
         if let Some(metadata) = &mut envelope.metadata
@@ -166,8 +178,24 @@ fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
                 let Some(mut content) = to_annotated_content(&mut envelope.item) else {
                     unreachable!("audio-bearing message has annotated content");
                 };
-                for &part in parts {
-                    content.drain(media_range(&content, part));
+                for part in parts {
+                    let range = media_range(&content, part);
+                    if let Some(meta) = &mut envelope.metadata
+                        && !meta.dictation_alternates.is_empty()
+                    {
+                        meta.dictation_alternates = std::mem::take(&mut meta.dictation_alternates)
+                            .into_iter()
+                            .map(|(index, alternate)| {
+                                let index = if index >= range.end {
+                                    index - range.len()
+                                } else {
+                                    index
+                                };
+                                (index, alternate)
+                            })
+                            .collect();
+                    }
+                    content.drain(range);
                 }
                 if content.is_empty() {
                     return false;
@@ -180,7 +208,7 @@ fn apply_edits(items: &mut Vec<ResponseItemEnvelope>, edits: Edits) {
                 let Some(content) = output.content_items_mut() else {
                     unreachable!("audio-bearing tool output has content parts");
                 };
-                for &part in parts {
+                for part in parts {
                     content.remove(part);
                 }
                 if content.is_empty() {

@@ -392,6 +392,7 @@ pub(crate) async fn capture_background_input(
     );
     snapshot.normalize_history(&step_context.settings.model_info.input_modalities);
     snapshot.project_file_audio_for_prompt();
+    snapshot.fit_dictation_budget();
     let (mut input, metadata): (Vec<_>, Vec<_>) = snapshot
         .into_annotated_items()
         .into_iter()

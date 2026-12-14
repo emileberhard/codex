@@ -59,7 +59,10 @@ fn snapshots_local_audio_user_input_with_supported_mime_types() -> Result<()> {
     ] {
         let audio_path = temp_dir.path().join(format!("sample.{extension}"));
         std::fs::write(&audio_path, b"audio")?;
-        let mut input = UserInput::LocalAudio { path: audio_path };
+        let mut input = UserInput::LocalAudio {
+            path: audio_path,
+            dictation: None,
+        };
 
         snapshot_local_user_input(&mut input)?;
 
@@ -96,6 +99,7 @@ fn rejects_invalid_local_media_without_changing_user_input() -> Result<()> {
 
     let mut unsupported_audio = UserInput::LocalAudio {
         path: unsupported_audio_path,
+        dictation: None,
     };
     let original_audio = unsupported_audio.clone();
     let audio_error = snapshot_local_user_input(&mut unsupported_audio)
@@ -119,7 +123,10 @@ fn rejects_oversized_local_media_without_reading_it() -> Result<()> {
         let mut input = if is_image {
             UserInput::LocalImage { path, detail: None }
         } else {
-            UserInput::LocalAudio { path }
+            UserInput::LocalAudio {
+                path,
+                dictation: None,
+            }
         };
         let original = input.clone();
 

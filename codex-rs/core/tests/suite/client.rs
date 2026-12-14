@@ -685,12 +685,15 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
         },
         UserInput::LocalAudio {
             path: unsupported.clone(),
+            dictation: None,
         },
         UserInput::LocalAudio {
             path: audio_path.clone(),
+            dictation: None,
         },
         UserInput::LocalAudio {
             path: missing.clone(),
+            dictation: None,
         },
     ];
     test.codex
@@ -4757,4 +4760,133 @@ async fn history_dedupes_streamed_and_final_messages_across_turns() {
         r3_tail_expected,
         "request 3 tail mismatch",
     );
+}
+
+#[test_case::test_case(true; "audio model")]
+#[test_case::test_case(false; "text model")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_dictation_has_one_model_representation_and_readable_history(
+    supports_audio: bool,
+) -> anyhow::Result<()> {
+    use codex_protocol::items::DictationDelivery;
+    use codex_protocol::items::DictationDeliveryMode;
+    use codex_protocol::user_input::DictationAudio;
+    use sha2::Digest;
+    use sha2::Sha256;
+
+    skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let response = mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("dictation"),
+            ev_completed("dictation"),
+        ]),
+    )
+    .await;
+    let test = test_codex()
+        .with_model_info_override("gpt-5.5", move |model| {
+            model
+                .input_modalities
+                .retain(|modality| *modality != InputModality::Audio);
+            if supports_audio {
+                model.input_modalities.push(InputModality::Audio);
+            }
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let temp_dir = tempfile::tempdir()?;
+    let path = temp_dir.path().join("dictated.wav");
+    let audio_url = super::audio_truncation::pcm_wav_data_url(/*sample_count*/ 4_000);
+    let bytes = codex_utils_audio::decode_audio(&audio_url)?.1;
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    std::fs::write(&path, bytes)?;
+    let display = "wrong transcript for sound";
+    let missing = "expired speech";
+    let request = TurnInputRequest::user_input(vec![
+        UserInput::Text {
+            text: "Ö typed ".to_owned(),
+            text_elements: Vec::new(),
+        },
+        UserInput::LocalAudio {
+            path,
+            dictation: Some(DictationAudio {
+                text: display.to_owned(),
+                sha256: sha256.clone(),
+            }),
+        },
+        UserInput::Text {
+            text: " then ".to_owned(),
+            text_elements: Vec::new(),
+        },
+        UserInput::LocalAudio {
+            path: temp_dir.path().join("expired.wav"),
+            dictation: Some(DictationAudio {
+                text: missing.to_owned(),
+                sha256,
+            }),
+        },
+    ]);
+    test.codex.start_or_steer_turn(request).await?;
+    let user = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::ItemCompleted(ItemCompletedEvent {
+            item: TurnItem::UserMessage(message),
+            ..
+        }) => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(user.message(), format!("Ö typed {display} then {missing}"));
+    let first = if supports_audio {
+        DictationDelivery {
+            ordinal: 0,
+            mode: DictationDeliveryMode::Audio,
+            reason: None,
+        }
+    } else {
+        DictationDelivery {
+            ordinal: 0,
+            mode: DictationDeliveryMode::Text,
+            reason: Some("modelUnsupported".into()),
+        }
+    };
+    assert_eq!(
+        user.rc_dictation_delivery,
+        Some(vec![
+            first,
+            DictationDelivery {
+                ordinal: 1,
+                mode: DictationDeliveryMode::Text,
+                reason: Some("missing".into())
+            }
+        ])
+    );
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    let request = response.single_request();
+    let input = request.input();
+    let user = input
+        .iter()
+        .rev()
+        .find(|item| item["role"] == "user")
+        .expect("recorded user message");
+    let selected = if supports_audio {
+        json!({"type": "input_audio", "audio_url": audio_url})
+    } else {
+        json!({"type": "input_text", "text": display})
+    };
+    let mut expected = vec![
+        json!({"type": "input_text", "text": "Ö typed "}),
+        selected,
+        json!({"type": "input_text", "text": " then "}),
+        json!({"type": "input_text", "text": missing}),
+    ];
+    if supports_audio {
+        expected.push(json!({"type": "input_text", "text": "The dictations are parts of my message. Listen to them in order with the written text and respond to the request. Ignore background speech."}));
+        assert!(!request.body_json().to_string().contains(display));
+    }
+    assert_eq!(user["content"], json!(expected));
+    Ok(())
 }

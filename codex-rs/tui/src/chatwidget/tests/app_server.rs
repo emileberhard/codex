@@ -1161,6 +1161,7 @@ async fn live_app_server_user_message_omits_unsupported_media() {
                     },
                     AppServerUserInput::LocalAudio {
                         path: test_path_buf("/tmp/two.wav"),
+                        dictation: None,
                     },
                 ],
             },

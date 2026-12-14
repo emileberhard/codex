@@ -1004,6 +1004,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                             let answer = ThreadItemPayload::UserMessage {
                                 id: "new-user-message".into(),
                                 client_id: Some(client_id.clone()),
+                                rc_dictation_delivery: None,
                                 content: vec![UserInput::Text { text: "Remote follow-up".into(), text_elements: Vec::new() }],
                             };
                             if let LongSteer(receipt) = case {
@@ -1600,6 +1601,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
     let prompt = |id: &str, client: &str, text: String| ThreadItemPayload::UserMessage {
         id: id.into(),
         client_id: Some(client.into()),
+        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text,
             text_elements: vec![],
@@ -2750,6 +2752,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
     let user_item = |client_id: String| ThreadItemPayload::UserMessage {
         id: format!("item-{client_id}"),
         client_id: Some(client_id),
+        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: "same text".into(),
             text_elements: Vec::new(),
@@ -3029,6 +3032,7 @@ async fn cloud_resume_picker_case(prefix: Option<&'static str>) -> Result<()> {
                             ThreadItemPayload::UserMessage {
                                 id: "remote-answer".into(),
                                 client_id: Some("other-client".into()),
+                                rc_dictation_delivery: None,
                                 content: text_input(&remote_answer),
                             },
                         ],
@@ -3763,6 +3767,7 @@ async fn conventional_steer_defers_review_and_holds_a_lost_reply() -> Result<()>
                         ThreadItemPayload::UserMessage {
                             id: format!("user-item-{confirmed}"),
                             client_id,
+                            rc_dictation_delivery: None,
                             content: input.clone(),
                         },
                         /*started_at_ms*/ None,
@@ -7107,6 +7112,7 @@ async fn older_pagination_reconciles_review_prompts_across_page_boundaries() -> 
         TurnItem::UserMessage(UserMessageItem {
             id: id.to_string(),
             client_id: None,
+            rc_dictation_delivery: None,
             content: vec![CoreUserInput::Text {
                 text: text.to_string(),
                 text_elements: Vec::new(),
@@ -10481,6 +10487,7 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
                 vec![ThreadItemPayload::UserMessage {
                     id: "next-user".to_string(),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content: vec![AppServerUserInput::Text {
                         text: "Next thread prompt".to_string(),
                         text_elements: Vec::new(),

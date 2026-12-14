@@ -979,7 +979,15 @@ impl ContextManager {
         )
         .await;
         self.project_file_audio_for_prompt();
+        self.fit_dictation_budget();
         Arc::unwrap_or_clone(self.items)
+    }
+
+    pub(crate) fn fit_dictation_budget(&mut self) {
+        crate::dictation::fit_history_budget(
+            Arc::make_mut(&mut self.items).as_mut_slice(),
+            &self.file_audio_durations,
+        );
     }
 
     /// Applies the file-audio request projection to a normalized snapshot whose

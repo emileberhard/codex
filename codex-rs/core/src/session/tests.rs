@@ -2587,6 +2587,7 @@ async fn item_completion_without_a_start_uses_completion_timestamp() {
     let item = TurnItem::UserMessage(UserMessageItem {
         id: "missing-start".to_string(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: Vec::new(),
     });
 

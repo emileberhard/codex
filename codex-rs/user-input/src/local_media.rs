@@ -35,7 +35,10 @@ pub fn snapshot_local_user_input(input: &mut UserInput) -> io::Result<()> {
                 detail: image_detail,
             };
         }
-        UserInput::LocalAudio { path } => {
+        UserInput::LocalAudio {
+            path,
+            dictation: None,
+        } => {
             *input = UserInput::Audio {
                 audio: AudioReference::Inline {
                     audio_url: read_local_audio_url(path)?,

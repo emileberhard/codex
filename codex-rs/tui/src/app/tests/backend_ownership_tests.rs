@@ -405,6 +405,7 @@ async fn read_only_resume_reconciles_receipts_before_writable_retry() -> Result<
     let receipt = |id: &str, client_id: String, text: &str| ThreadItemPayload::UserMessage {
         id: id.into(),
         client_id: Some(client_id),
+        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: text.into(),
             text_elements: Vec::new(),

@@ -2691,6 +2691,7 @@ mod tests {
             item: TurnItem::UserMessage(UserMessageItem {
                 id: "item-1".to_string(),
                 client_id: None,
+                rc_dictation_delivery: None,
                 content: Vec::new(),
             }),
             started_at_ms: Some(0),

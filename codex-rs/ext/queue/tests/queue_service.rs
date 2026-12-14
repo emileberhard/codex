@@ -1051,6 +1051,7 @@ async fn local_attachments_are_snapshotted_before_enqueue_and_update() -> anyhow
         },
         UserInput::LocalAudio {
             path: audio_path.clone(),
+            dictation: None,
         },
     );
     let expected_queued_input = user_input_with_media(
@@ -1097,6 +1098,7 @@ async fn local_attachments_are_snapshotted_before_enqueue_and_update() -> anyhow
         },
         UserInput::LocalAudio {
             path: edited_audio_path.clone(),
+            dictation: None,
         },
     );
     let expected_edited_input = user_input_with_media(
@@ -1344,5 +1346,40 @@ async fn resumed_idle_dispatches_input_without_a_loaded_manager() -> anyhow::Res
             .context("missing turn metadata")?,
     )?;
     assert_eq!(metadata["client_type"], "ios_app");
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_dictation_keeps_a_compact_reference_and_fences_old_readers() -> anyhow::Result<()> {
+    let (queue, home) = test_queue().await?;
+    let service = QueuedItemService::new(
+        Arc::clone(&queue),
+        Weak::new(),
+        Arc::new(NoopExtensionEventSink),
+    );
+    let thread_id = ThreadId::new();
+    let input = TurnInput::UserInput {
+        content: vec![UserInput::LocalAudio {
+            path: home.path().join("expired.wav"),
+            dictation: Some(codex_protocol::user_input::DictationAudio {
+                text: "say this once".into(),
+                sha256: "a".repeat(64),
+            }),
+        }],
+        client_id: Some("speech".into()),
+    };
+    let receipt = service
+        .enqueue_item(
+            EnqueueRequest::new(thread_id, input.clone())
+                .with_responses_metadata(Some(HashMap::from([("client".into(), "widget".into())])))
+                .with_client_turn_id("turn-client"),
+        )
+        .await?;
+    assert_eq!(receipt.input, input);
+    let row = &queue
+        .list_page(thread_id, /*offset*/ 0, /*limit*/ 1)
+        .await?[0];
+    assert!(serde_json::from_str::<TurnInput>(&row.payload).is_err());
+    assert_eq!(service.list(thread_id).await?, [receipt]);
     Ok(())
 }

@@ -14,6 +14,7 @@ use codex_protocol::models::audio_close_tag_text;
 use codex_protocol::models::local_audio_open_tag_text_with_path;
 use codex_protocol::models::local_image_content_items;
 use codex_protocol::models::local_image_content_items_with_label_number;
+use codex_protocol::user_input::DictationAudio;
 use codex_protocol::user_input::TextElement;
 use codex_protocol::user_input::UserInput;
 use codex_utils_image::data_url_from_bytes;
@@ -63,6 +64,11 @@ pub enum ResolvedUserInput {
         #[debug(skip)]
         audio_url: Result<Arc<str>, String>,
     },
+    Dictation {
+        #[debug(skip)]
+        path: PathBuf,
+        dictation: DictationAudio,
+    },
     Skill {
         name: String,
         path: PathBuf,
@@ -104,7 +110,14 @@ impl ResolvedUserInput {
             UserInput::Audio { audio } => Self::Audio {
                 audio: Arc::new(audio),
             },
-            UserInput::LocalAudio { path } => {
+            UserInput::LocalAudio {
+                path,
+                dictation: Some(dictation),
+            } => Self::Dictation { path, dictation },
+            UserInput::LocalAudio {
+                path,
+                dictation: None,
+            } => {
                 let audio_url = read_local_audio_url(&path).map(Arc::from).map_err(|err| {
                     let name = path.display();
                     if audio_mime_for_path(&path).is_none() {
@@ -149,7 +162,14 @@ impl ResolvedUserInput {
             Self::Audio { audio } => UserInput::Audio {
                 audio: audio.as_ref().clone(),
             },
-            Self::LocalAudio { path, .. } => UserInput::LocalAudio { path: path.clone() },
+            Self::LocalAudio { path, .. } => UserInput::LocalAudio {
+                path: path.clone(),
+                dictation: None,
+            },
+            Self::Dictation { path, dictation } => UserInput::LocalAudio {
+                path: path.clone(),
+                dictation: Some(dictation.clone()),
+            },
             Self::Skill { name, path } => UserInput::Skill {
                 name: name.clone(),
                 path: path.clone(),
@@ -176,12 +196,12 @@ impl ResolvedUserInput {
         matches!(self, Self::Image { .. } | Self::LocalImage { .. })
     }
 
-    /// Renders the captured inputs and maps the supplied slice's image indices to message slots.
+    /// Renders the captured inputs and maps image and dictation inputs to their message slots.
     pub fn into_message(
         items: &[Self],
         images: LocalImagePreparation,
     ) -> (ResponseInputItem, HashMap<usize, usize>) {
-        let mut image_positions = HashMap::new();
+        let mut positions = HashMap::new();
         let mut content = Vec::new();
         let mut image_number = 0;
         let mut audio_number = 0;
@@ -254,13 +274,19 @@ impl ResolvedUserInput {
                         }),
                     }
                 }
+                Self::Dictation { dictation, .. } => {
+                    positions.insert(index, start);
+                    content.push(ContentItem::InputText {
+                        text: dictation.text.clone(),
+                    });
+                }
                 Self::Skill { .. } | Self::Mention { .. } => continue,
             }
             if let Some(offset) = content[start..]
                 .iter()
                 .position(|item| matches!(item, ContentItem::InputImage { .. }))
             {
-                image_positions.insert(index, start + offset);
+                positions.insert(index, start + offset);
             }
         }
         (
@@ -269,7 +295,7 @@ impl ResolvedUserInput {
                 content,
                 phase: None,
             },
-            image_positions,
+            positions,
         )
     }
 }

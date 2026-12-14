@@ -4462,7 +4462,11 @@ impl Session {
         };
         let mut response_items = items
             .iter()
-            .map(|envelope| envelope.item.clone())
+            .map(|envelope| {
+                let mut display = envelope.clone();
+                crate::dictation::replace_selected(&mut display, |_| true);
+                display.item
+            })
             .collect::<Vec<_>>();
         let mut review_write = None;
         {
@@ -6539,11 +6543,17 @@ impl Session {
         };
         let display_input = input
             .iter()
-            .map(ResolvedUserInput::to_user_input)
+            .map(crate::dictation::display_input)
             .collect::<Vec<_>>();
         let mut user_message_item = UserMessageItem::new(&display_input);
         // Emit full prompt telemetry only for inputs selected for recording.
-        turn_context.session_telemetry.user_prompt(&display_input);
+        let telemetry_input = input
+            .iter()
+            .zip(&display_input)
+            .filter(|(input, _)| !matches!(input, ResolvedUserInput::Dictation { .. }))
+            .map(|(_, display)| display.clone())
+            .collect::<Vec<_>>();
+        turn_context.session_telemetry.user_prompt(&telemetry_input);
         let (mut response_item, user_image_content_indices) =
             Self::response_item_from_user_input_with_image_positions(input);
         if let Some(uuid) = metadata.response_item_uuid {
@@ -6561,7 +6571,7 @@ impl Session {
                 codex_history::HEARTBEAT_CONTENT_KIND.to_owned(),
             )]);
         }
-        let envelope = ResponseItemEnvelope {
+        let mut envelope = ResponseItemEnvelope {
             item: response_item,
             metadata: metadata.acceptance_order.map(|order| CodexHarnessMetadata {
                 user_input_order: Some(order),
@@ -6569,6 +6579,15 @@ impl Session {
             }),
         };
         let record_result = async {
+            user_message_item.rc_dictation_delivery = crate::dictation::prepare(
+                input,
+                &user_image_content_indices,
+                &mut envelope,
+                model_info
+                    .input_modalities
+                    .contains(&codex_protocol::openai_models::InputModality::Audio),
+            )
+            .await?;
             let (items, images) = self
                 .prepare_input_items(turn_context, model_info, vec![envelope])
                 .await?;
@@ -6603,6 +6622,9 @@ impl Session {
         // Existing clients use this accepted input item to identify delegated turns.
         // The realtime receipt adds provenance without changing that live contract.
         user_message_item.client_id = client_id;
+        if user_message_item.rc_dictation_delivery.is_some() {
+            crate::dictation::join_display_text(&mut user_message_item.content);
+        }
         let turn_item = TurnItem::UserMessage(user_message_item);
         self.emit_turn_item_started(turn_context, &turn_item).await;
         self.emit_turn_item_completed_with_metadata(

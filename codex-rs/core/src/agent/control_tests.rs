@@ -2758,6 +2758,7 @@ async fn spawn_agent_fork_from_paginated_parent_uses_model_context_prefix(
                 item: TurnItem::UserMessage(UserMessageItem {
                     id: "parent-user".to_string(),
                     client_id: None,
+                    rc_dictation_delivery: None,
                     content: Vec::new(),
                 }),
                 started_at_ms: Some(0),

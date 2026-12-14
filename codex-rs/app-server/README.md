@@ -1611,3 +1611,12 @@ Tracestate requirements merge individual fields within each member. For example,
 requiring `otel.tracestate.vendor.tenant` preserves an ordinary `vendor.region`.
 Only required fields and edits to their ancestors are protected; sibling fields
 retain their origins and remain writable.
+
+An initialize result with `dictationAudioV1: true` accepts a `localAudio` input
+with `dictation: {text, sha256}`. The text is the display transcript and the
+digest is lowercase SHA-256 of the host-local recording. Queue reads keep the
+same path and pair. At execution the model receives the recording or its words
+in the original position. A missing recording uses its words and a digest
+mismatch fails the turn. The completed user message carries joined display text
+and optional `rcDictationDelivery` with the initial mode and any fallback
+reason per zero-based dictation ordinal.

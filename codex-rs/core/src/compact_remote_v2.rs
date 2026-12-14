@@ -940,6 +940,7 @@ fn truncate_message_text_to_token_budget(
     mut envelope: ResponseItemEnvelope,
     max_tokens: usize,
 ) -> Option<ResponseItemEnvelope> {
+    crate::dictation::replace_selected(&mut envelope, |_| true);
     let content = to_annotated_content(&mut envelope.item)?;
 
     let mut remaining = max_tokens;

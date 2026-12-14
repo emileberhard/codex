@@ -175,7 +175,10 @@ chatgpt_base_url = "{url}/backend-api"
         let _: ThreadInjectItemsResponse =
             timeout(DEFAULT_READ_TIMEOUT, app.read_response(inject)).await??;
     } else if has_inline {
-        input.push(V2UserInput::LocalAudio { path: path.clone() });
+        input.push(V2UserInput::LocalAudio {
+            path: path.clone(),
+            dictation: None,
+        });
     }
     let id = app
         .send_turn_start_request(TurnStartParams {
@@ -222,7 +225,10 @@ chatgpt_base_url = "{url}/backend-api"
         app.start_turn_and_wait_for_completion(TurnStartParams {
             thread_id: thread.id,
             approvals_reviewer: Some(ApprovalsReviewer::User),
-            input: vec![V2UserInput::LocalAudio { path }],
+            input: vec![V2UserInput::LocalAudio {
+                path,
+                dictation: None,
+            }],
             ..Default::default()
         }),
     )

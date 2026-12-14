@@ -509,6 +509,9 @@ pub enum UserInput {
     },
     LocalAudio {
         path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        dictation: Option<codex_protocol::user_input::DictationAudio>,
     },
     Skill {
         name: String,
@@ -544,7 +547,9 @@ impl UserInput {
                     AudioReference::File { file_id } => CoreAudioReference::File { file_id },
                 },
             },
-            UserInput::LocalAudio { path } => CoreUserInput::LocalAudio { path },
+            UserInput::LocalAudio { path, dictation } => {
+                CoreUserInput::LocalAudio { path, dictation }
+            }
             UserInput::Skill { name, path } => CoreUserInput::Skill { name, path },
             UserInput::Mention { name, path } => CoreUserInput::Mention { name, path },
         }
@@ -579,7 +584,9 @@ impl From<CoreUserInput> for UserInput {
                     CoreAudioReference::File { file_id } => AudioReference::File { file_id },
                 },
             },
-            CoreUserInput::LocalAudio { path } => UserInput::LocalAudio { path },
+            CoreUserInput::LocalAudio { path, dictation } => {
+                UserInput::LocalAudio { path, dictation }
+            }
             CoreUserInput::Skill { name, path } => UserInput::Skill { name, path },
             CoreUserInput::Mention { name, path } => UserInput::Mention { name, path },
             _ => unreachable!("unsupported user input variant"),
@@ -590,7 +597,11 @@ impl From<CoreUserInput> for UserInput {
 impl UserInput {
     pub fn text_char_count(&self) -> usize {
         match self {
-            UserInput::Text { text, .. } => text.chars().count(),
+            UserInput::Text { text, .. }
+            | UserInput::LocalAudio {
+                dictation: Some(codex_protocol::user_input::DictationAudio { text, .. }),
+                ..
+            } => text.chars().count(),
             UserInput::Image { .. }
             | UserInput::LocalImage { .. }
             | UserInput::Audio { .. }

@@ -959,6 +959,7 @@ fn title_user_message(id: &str, text: &str) -> ThreadItemPayload {
     ThreadItemPayload::UserMessage {
         id: id.to_string(),
         client_id: None,
+        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: text.to_string(),
             text_elements: Vec::new(),
