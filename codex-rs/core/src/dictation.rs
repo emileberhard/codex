@@ -19,6 +19,7 @@ use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::MAX_PROMPT_AUDIO_INPUT_BYTES;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::InputModality;
 use codex_protocol::user_input::DictationAudio;
 use codex_protocol::user_input::UserInput;
 use codex_user_input::ResolvedUserInput;
@@ -28,7 +29,9 @@ use sha2::Sha256;
 
 use crate::context::ContextualUserFragment;
 use crate::context::DictationGuidance;
+use crate::context_manager::sampled_through;
 use crate::session::FileAudioDurations;
+use crate::session::session::Session;
 
 pub(crate) const MAX_REQUEST_AUDIO_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -69,10 +72,11 @@ pub(super) fn join_display_text(input: &mut Vec<UserInput>) {
 }
 
 pub(super) async fn prepare(
+    session: &Session,
     input: &[ResolvedUserInput],
     positions: &HashMap<usize, usize>,
     envelope: &mut ResponseItemEnvelope,
-    supports_audio: bool,
+    modalities: &[InputModality],
 ) -> io::Result<Option<Vec<DictationDelivery>>> {
     let clips = input
         .iter()
@@ -87,18 +91,40 @@ pub(super) async fn prepare(
     if clips.is_empty() {
         return Ok(None);
     }
-    let mut budget = AudioBudget::new();
-    for audio in envelope.item.audio_references() {
-        match audio {
-            AudioReference::Inline { audio_url } => budget.reserve_inline(audio_url),
-            AudioReference::File { .. } => {
-                budget.decoded = budget
-                    .decoded
-                    .saturating_sub(MAX_PROMPT_AUDIO_INPUT_BYTES as u64);
+    let supports_audio = modalities.contains(&InputModality::Audio);
+    let history = if supports_audio {
+        Some(session.clone_history().await)
+    } else {
+        None
+    };
+    let current_audio = envelope
+        .item
+        .audio_references()
+        .cloned()
+        .collect::<Vec<_>>();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let mut budget = AudioBudget::new();
+        if let Some(history) = history {
+            let entries = history.annotated_items();
+            let sampled = sampled_through(entries);
+            let rejected = history.rejected_audio_file_ids();
+            for entry in entries {
+                for (index, audio) in entry.item.audio_parts() {
+                    let already_sampled_dictation = entry.metadata.as_ref().is_some_and(|meta| {
+                        meta.dictation_alternates.contains_key(&index)
+                            && meta.history_sequence.is_some_and(|sequence| sequence <= sampled)
+                    });
+                    if !already_sampled_dictation
+                        && !matches!(audio, AudioReference::File { file_id } if rejected.contains(file_id))
+                    {
+                        budget.reserve(audio, &history.file_audio_durations);
+                    }
+                }
+            }
+            for audio in &current_audio {
+                budget.reserve(audio, &history.file_audio_durations);
             }
         }
-    }
-    let prepared = tokio::task::spawn_blocking(move || {
         clips
             .into_iter()
             .map(|(position, path, dictation)| {
@@ -194,7 +220,8 @@ fn prepare_clip(
             bytes.extend_from_slice(&chunk[..size]);
         }
     }
-    if format!("{:x}", digest.finalize()) != dictation.sha256 {
+    let digest = digest.finalize();
+    if format!("{digest:x}") != dictation.sha256 {
         return Err(io::Error::other(
             "dictation audio failed SHA-256 verification",
         ));
@@ -236,9 +263,10 @@ impl AudioBudget {
         }
     }
 
-    fn reserve_inline(&mut self, audio_url: &str) {
-        self.encoded = self.encoded.saturating_sub(audio_url.len());
-        self.decoded = self.decoded.saturating_sub(inline_decoded_bytes(audio_url));
+    fn reserve(&mut self, audio: &AudioReference, durations: &FileAudioDurations) {
+        let (decoded, encoded) = audio_cost(audio, durations);
+        self.encoded = self.encoded.saturating_sub(encoded);
+        self.decoded = self.decoded.saturating_sub(decoded);
     }
 
     fn take(&mut self, decoded: u64, encoded: usize) -> bool {
@@ -251,10 +279,17 @@ impl AudioBudget {
     }
 }
 
-fn inline_decoded_bytes(audio_url: &str) -> u64 {
-    audio_url
-        .split_once(',')
-        .map_or(0, |(_, payload)| payload.len() as u64 / 4 * 3)
+fn audio_cost(audio: &AudioReference, durations: &FileAudioDurations) -> (u64, usize) {
+    let decoded = durations.responses_samples(audio).saturating_mul(2);
+    match audio {
+        AudioReference::Inline { audio_url } => {
+            let inline_bytes = audio_url
+                .split_once(',')
+                .map_or(0, |(_, payload)| payload.len() as u64 / 4 * 3);
+            (decoded.max(inline_bytes), audio_url.len())
+        }
+        AudioReference::File { .. } => (decoded, 0),
+    }
 }
 
 pub(crate) fn fit_history_budget(
@@ -279,18 +314,7 @@ pub(crate) fn fit_history_budget(
             {
                 continue;
             }
-            let decoded = durations.responses_samples(audio).saturating_mul(2);
-            match audio {
-                AudioReference::Inline { audio_url } => {
-                    budget.encoded = budget.encoded.saturating_sub(audio_url.len());
-                    budget.decoded = budget
-                        .decoded
-                        .saturating_sub(decoded.max(inline_decoded_bytes(audio_url)));
-                }
-                AudioReference::File { .. } => {
-                    budget.decoded = budget.decoded.saturating_sub(decoded)
-                }
-            }
+            budget.reserve(audio, durations);
         }
     }
     for entry in items.iter_mut().rev() {
@@ -301,17 +325,11 @@ pub(crate) fn fit_history_budget(
             .item
             .audio_parts()
             .filter_map(|(index, audio)| {
-                let AudioReference::Inline { audio_url } = audio else {
-                    return None;
-                };
                 if !meta.dictation_alternates.contains_key(&index) {
                     return None;
                 }
-                let decoded = durations
-                    .responses_samples(audio)
-                    .saturating_mul(2)
-                    .max(inline_decoded_bytes(audio_url));
-                (!budget.take(decoded, audio_url.len())).then_some(index)
+                let (decoded, encoded) = audio_cost(audio, durations);
+                (!budget.take(decoded, encoded)).then_some(index)
             })
             .collect::<Vec<_>>();
         replace_selected(entry, |index| omit.contains(&index));

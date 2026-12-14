@@ -6580,12 +6580,11 @@ impl Session {
         };
         let record_result = async {
             user_message_item.rc_dictation_delivery = crate::dictation::prepare(
+                self,
                 input,
                 &user_image_content_indices,
                 &mut envelope,
-                model_info
-                    .input_modalities
-                    .contains(&codex_protocol::openai_models::InputModality::Audio),
+                &model_info.input_modalities,
             )
             .await?;
             let (items, images) = self

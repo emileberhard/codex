@@ -4770,6 +4770,7 @@ async fn gateway_dictation_has_one_model_representation_and_readable_history(
 ) -> anyhow::Result<()> {
     use codex_protocol::items::DictationDelivery;
     use codex_protocol::items::DictationDeliveryMode;
+    use codex_protocol::turn_input::TurnInput;
     use codex_protocol::user_input::DictationAudio;
     use sha2::Digest;
     use sha2::Sha256;
@@ -4793,6 +4794,11 @@ async fn gateway_dictation_has_one_model_representation_and_readable_history(
                 model.input_modalities.push(InputModality::Audio);
             }
         })
+        .with_model_info_override("gpt-5.4", |model| {
+            model
+                .input_modalities
+                .retain(|modality| *modality != InputModality::Audio);
+        })
         .build_with_auto_env(&server)
         .await?;
     let temp_dir = tempfile::tempdir()?;
@@ -4803,7 +4809,7 @@ async fn gateway_dictation_has_one_model_representation_and_readable_history(
     std::fs::write(&path, bytes)?;
     let display = "wrong transcript for sound";
     let missing = "expired speech";
-    let request = TurnInputRequest::user_input(vec![
+    let content = vec![
         UserInput::Text {
             text: "Ö typed ".to_owned(),
             text_elements: Vec::new(),
@@ -4826,7 +4832,11 @@ async fn gateway_dictation_has_one_model_representation_and_readable_history(
                 sha256,
             }),
         },
-    ]);
+    ];
+    let request = TurnInputRequest::new(TurnInput::UserInput {
+        content,
+        client_id: Some("dictated-message".to_string()),
+    });
     test.codex.start_or_steer_turn(request).await?;
     let user = wait_for_event_match(&test.codex, |event| match event {
         EventMsg::ItemCompleted(ItemCompletedEvent {
@@ -4836,6 +4846,7 @@ async fn gateway_dictation_has_one_model_representation_and_readable_history(
         _ => None,
     })
     .await;
+    assert_eq!(user.client_id.as_deref(), Some("dictated-message"));
     assert_eq!(user.message(), format!("Ö typed {display} then {missing}"));
     let first = if supports_audio {
         DictationDelivery {
@@ -4888,5 +4899,29 @@ async fn gateway_dictation_has_one_model_representation_and_readable_history(
         assert!(!request.body_json().to_string().contains(display));
     }
     assert_eq!(user["content"], json!(expected));
+    if supports_audio {
+        let followup = mount_sse_once(&server, sse(vec![ev_completed("dictation-text")])).await;
+        test.codex
+            .start_or_steer_turn(
+                TurnInputRequest::user_input(vec![UserInput::Text {
+                    text: "followup".to_owned(),
+                    text_elements: Vec::new(),
+                }])
+                .with_thread_settings(ThreadSettingsOverrides {
+                    model: Some("gpt-5.4".to_owned()),
+                    ..Default::default()
+                }),
+            )
+            .await?;
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnComplete(_))
+        })
+        .await;
+        let followup = followup.single_request();
+        assert_eq!(followup.body_json()["model"], "gpt-5.4");
+        assert!(!followup.body_contains_text(&audio_url));
+        assert!(!followup.body_contains_text("The dictations are parts of my message."));
+        assert_eq!(followup.body_json().to_string().matches(display).count(), 1);
+    }
     Ok(())
 }

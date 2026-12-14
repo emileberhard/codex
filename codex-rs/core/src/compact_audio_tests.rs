@@ -41,3 +41,43 @@ fn audio_budget_evicts_the_matching_inline_transcript(user: bool) {
     );
     assert!(metadata.file_audio_transcripts.is_empty());
 }
+
+#[test]
+fn gateway_dictation_audio_trim_preserves_words_across_serialized_history() {
+    use crate::context::ContextualUserFragment;
+    use crate::context::DictationGuidance;
+    use codex_context_fragments::set_annotated_content;
+    use codex_context_fragments::to_annotated_content;
+
+    let clip = json!({"type":"input_audio","audio_url":"data:audio/wav;base64,AA=="});
+    let prefix = json!({"type":"input_text","text":"Typed "});
+    let mut item: ResponseItem = serde_json::from_value(json!({
+        "type":"message","role":"user","content":[prefix, clip, clip]
+    }))
+    .unwrap();
+    let mut content = to_annotated_content(&mut item).unwrap();
+    content.push(DictationGuidance.render_fragment().into_parts().1);
+    set_annotated_content(&mut item, content);
+    let mut envelope = ResponseItemEnvelope::new(item);
+    envelope
+        .metadata
+        .get_or_insert_default()
+        .dictation_alternates = BTreeMap::from([
+        (1, codex_history::DictationAlternate("first".into())),
+        (2, codex_history::DictationAlternate("second".into())),
+    ]);
+    let mut items = vec![serde_json::from_value(serde_json::to_value(envelope).unwrap()).unwrap()];
+    apply_edits(&mut items, BTreeMap::from([(0, vec![1])]));
+    assert_eq!(
+        serde_json::to_value(&items[0].item).unwrap()["content"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4,
+    );
+    apply_edits(&mut items, BTreeMap::from([(0, vec![2])]));
+    assert_eq!(
+        serde_json::to_value(&items[0].item).unwrap()["content"],
+        json!([prefix, {"type":"input_text","text":"first"}, {"type":"input_text","text":"second"}]),
+    );
+}
