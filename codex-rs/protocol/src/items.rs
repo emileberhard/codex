@@ -599,7 +599,6 @@ impl UserMessageItem {
         Self {
             id: new_item_id(),
             client_id: None,
-            rc_dictation_delivery: None,
             content: content.to_vec(),
             rc_dictation_delivery: None,
         }
