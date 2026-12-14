@@ -15,8 +15,8 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::UserMessageEvent;
-use codex_protocol::protocol::strip_user_message_prefix;
 use codex_protocol::protocol::user_message_preview;
+use codex_protocol::protocol::user_message_title;
 use codex_rollout::RolloutItem;
 use codex_state::ThreadMetadata;
 
@@ -396,7 +396,7 @@ impl ThreadMetadataSync {
             }
         }
         if !self.title_seen {
-            let title = strip_user_message_prefix(user.message.as_str());
+            let title = user_message_title(user);
             if !title.is_empty() {
                 self.title_seen = true;
                 update.title = Some(title.to_string());

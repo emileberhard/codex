@@ -9,8 +9,8 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::TurnContextItem;
 use codex_protocol::protocol::UserMessageEvent;
-use codex_protocol::protocol::strip_user_message_prefix;
 use codex_protocol::protocol::user_message_preview;
+use codex_protocol::protocol::user_message_title;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -203,7 +203,7 @@ fn apply_user_message(metadata: &mut ThreadMetadata, user: &UserMessageEvent) {
     }
     set_preview_if_empty(metadata, preview);
     if metadata.title.is_empty() {
-        let title = strip_user_message_prefix(user.message.as_str());
+        let title = user_message_title(user);
         if !title.is_empty() {
             metadata.title = title.to_string();
         }
@@ -373,6 +373,49 @@ mod tests {
         );
         assert_eq!(metadata.preview.as_deref(), Some("actual user request"));
         assert_eq!(metadata.title, "actual user request");
+    }
+
+    #[test]
+    fn dictated_opening_keeps_transcript_out_of_thread_headers() {
+        let mut user = UserMessageItem::new(&[UserInput::Text {
+            text: "private display transcript".to_owned(),
+            text_elements: Vec::new(),
+        }]);
+        user.rc_dictation_delivery = Some(vec![codex_protocol::items::DictationDelivery {
+            ordinal: 0,
+            mode: codex_protocol::items::DictationDeliveryMode::Audio,
+            reason: None,
+        }]);
+
+        let legacy = user.as_legacy_event();
+        let completed = EventMsg::ItemCompleted(ItemCompletedEvent {
+            content_token_count: None,
+            thread_id: ThreadId::default(),
+            turn_id: "turn-1".to_string(),
+            item: TurnItem::UserMessage(user),
+            started_at_ms: Some(0),
+            completed_at_ms: 0,
+        });
+        for event in [legacy, completed] {
+            let mut metadata = metadata_for_test();
+            apply_rollout_item(
+                &mut metadata,
+                &RolloutItem::EventMsg(event),
+                "test-provider",
+            );
+            assert_eq!(
+                (
+                    metadata.title.as_str(),
+                    metadata.preview.as_deref(),
+                    metadata.first_user_message.as_deref()
+                ),
+                (
+                    "Dictated message",
+                    Some("Dictated message"),
+                    Some("Dictated message")
+                )
+            );
+        }
     }
 
     #[test]

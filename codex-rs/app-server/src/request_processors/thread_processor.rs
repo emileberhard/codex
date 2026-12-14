@@ -7249,6 +7249,30 @@ fn summary_from_stored_thread(
 }
 
 fn preview_from_rollout_items(items: &[RolloutItem]) -> String {
+    let opening_message = items.iter().find_map(|item| match item {
+        RolloutItem::EventMsg {
+            event: EventMsg::UserMessage(user),
+            ..
+        } => Some(std::borrow::Cow::Borrowed(user)),
+        RolloutItem::EventMsg {
+            event: EventMsg::ItemCompleted(event),
+            ..
+        } => match &event.item {
+            codex_protocol::items::TurnItem::UserMessage(user) => {
+                Some(std::borrow::Cow::Owned(user.as_legacy_user_message_event()))
+            }
+            _ => None,
+        },
+        _ => None,
+    });
+    if let Some(user) = opening_message
+        && user
+            .rc_dictation_delivery
+            .as_ref()
+            .is_some_and(|delivery| !delivery.is_empty())
+    {
+        return codex_protocol::protocol::user_message_title(&user).to_owned();
+    }
     items
         .iter()
         .find_map(|item| match item {

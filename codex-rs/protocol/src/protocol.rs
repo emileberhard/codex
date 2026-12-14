@@ -3205,9 +3205,21 @@ impl UserMessageEvent {
     }
 }
 
+pub fn user_message_title(user: &UserMessageEvent) -> &str {
+    if user
+        .rc_dictation_delivery
+        .as_ref()
+        .is_some_and(|delivery| !delivery.is_empty())
+    {
+        "Dictated message"
+    } else {
+        strip_user_message_prefix(user.message.as_str())
+    }
+}
+
 /// Returns the user-facing preview text for a user message.
 pub fn user_message_preview(user: &UserMessageEvent) -> Option<String> {
-    let message = strip_user_message_prefix(user.message.as_str());
+    let message = user_message_title(user);
     if !message.is_empty() {
         return Some(message.to_string());
     }
