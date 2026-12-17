@@ -1192,6 +1192,9 @@ pub(crate) async fn apply_bespoke_event_handling(
             }
         }
         EventMsg::ItemCompleted(mut event) => {
+            if let CoreTurnItem::DynamicToolCall(item) = &event.item {
+                outgoing.retire_owned_dynamic_tool_call(&item.id).await;
+            }
             apply_canonical_item_completed_side_effects(
                 &thread_manager,
                 &thread_watch_manager,

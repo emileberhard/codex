@@ -1554,6 +1554,11 @@ impl MessageProcessor {
                 .thread_input_stop(params)
                 .await
                 .map(|response| Some(response.into())),
+            ClientRequest::DynamicToolOwnerClaim { params, .. } => self
+                .outgoing
+                .claim_dynamic_tool_namespaces(connection_id, &params.namespaces)
+                .await
+                .map(|()| Some(codex_app_server_protocol::DynamicToolOwnerClaimResponse {}.into())),
             ClientRequest::DaemonToolContext { params, .. } => self
                 .thread_processor
                 .daemon_tool_context(params)

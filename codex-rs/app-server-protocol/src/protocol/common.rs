@@ -623,6 +623,12 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadInputStopResponse,
     },
+    #[experimental("dynamicTool/owner/claim")]
+    DynamicToolOwnerClaim => "dynamicTool/owner/claim" {
+        params: v2::DynamicToolOwnerClaimParams,
+        serialization: None,
+        response: v2::DynamicToolOwnerClaimResponse,
+    },
     #[experimental("daemon/toolContext")]
     DaemonToolContext => "daemon/toolContext" {
         params: v2::DaemonToolContextParams,

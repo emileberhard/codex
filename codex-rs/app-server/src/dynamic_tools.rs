@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tracing::error;
 
+use crate::dynamic_tool_owner::delivery_failure_message;
 use crate::image_url::REMOTE_IMAGE_URL_ERROR;
 use crate::image_url::is_remote_image_url;
 use crate::outgoing_message::ClientRequestResult;
@@ -33,10 +34,16 @@ pub(crate) async fn on_call_response(
     let response = match response {
         Some(Ok(Ok(value))) => decode_response(value),
         Some(Ok(Err(err))) if is_turn_transition_server_request_error(&err) => return,
-        Some(Ok(Err(err))) => {
-            error!("request failed with client error: {err:?}");
-            fallback_response("dynamic tool request failed")
-        }
+        Some(Ok(Err(err))) => match delivery_failure_message(&err) {
+            Some(message) => {
+                error!(call_id, message, "dynamic tool owner could not answer");
+                fallback_response(message)
+            }
+            None => {
+                error!("request failed with client error: {err:?}");
+                fallback_response("dynamic tool request failed")
+            }
+        },
         Some(Err(err)) => {
             error!("request failed: {err:?}");
             fallback_response("dynamic tool request failed")

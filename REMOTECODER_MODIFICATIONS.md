@@ -3,8 +3,9 @@
 Copyright 2026 Emil Eberhard. These modifications remain under Apache-2.0.
 The following upstream files contain changes for shared app-server lifecycle,
 exact recovery, passive history, native agent mail, realtime provider lifecycle,
-connection-owned external authentication, captured viewed image snapshots, and
-per-thread provider model catalogs. The upstream LICENSE and NOTICE remain
+connection-owned external authentication, connection-owned dynamic tool
+namespaces, captured viewed image snapshots, and per-thread provider model
+catalogs. The upstream LICENSE and NOTICE remain
 unchanged. Non-comment formats carry the modification notice in a sibling
 `.license` file. The listed SQL migrations and generated protocol and config
 schema files and test snapshots carry their modification notice here to preserve
@@ -54,6 +55,11 @@ and history replacement retain those fences and the full ledger. Planned
 suspension preserves exact restart authority instead of turning interruption into user Stop.
 `daemon/toolContext` resolves current local tool descendants from PID and process
 birth identity, without treating provider environment variables as authority.
+Experimental `dynamicTool/owner/claim` binds dynamic tool namespaces to one live
+connection. Owned calls reach only that owner, accept only its replies and are
+never replayed; an absent owner fails a call as not delivered, and an owner that
+disconnects after delivery fails it with an unknown outcome. Unclaimed
+namespaces keep upstream routing.
 
 Paginated reads project the current rollout before paging and materialize imported
 ancestor prefixes when the pager reaches them. Pages satisfied by newer segments
@@ -163,6 +169,7 @@ mail before the next environment update.
 - `codex-rs/app-server-protocol/src/protocol/thread_history_tests.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/diagnostics.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/diagnostics_tests.rs`
+- `codex-rs/app-server-protocol/src/protocol/v2/dynamic_tool_owner.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/item.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/mod.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/realtime.rs`
@@ -174,6 +181,8 @@ mail before the next environment update.
 - `codex-rs/app-server/Cargo.toml`
 - `codex-rs/app-server/README.md`
 - `codex-rs/app-server/src/bespoke_event_handling.rs`
+- `codex-rs/app-server/src/dynamic_tool_owner.rs`
+- `codex-rs/app-server/src/dynamic_tool_owner_tests.rs`
 - `codex-rs/app-server/src/dynamic_tools.rs`
 - `codex-rs/app-server/src/extensions.rs`
 - `codex-rs/app-server/src/external_auth.rs`
@@ -223,6 +232,7 @@ mail before the next environment update.
 - `codex-rs/app-server/tests/nofile_startup.rs`
 - `codex-rs/app-server/tests/suite/v2/compaction.rs`
 - `codex-rs/app-server/tests/suite/v2/connection_handling_websocket_unix.rs`
+- `codex-rs/app-server/tests/suite/v2/dynamic_tool_owner_tests.rs`
 - `codex-rs/app-server/tests/suite/v2/experimental_api.rs`
 - `codex-rs/app-server/tests/suite/v2/external_agent_config.rs`
 - `codex-rs/app-server/tests/suite/v2/external_auth_ownership_tests.rs`

@@ -126,6 +126,7 @@ mod config_manager_service;
 mod connection_cleanup;
 mod connection_rpc_gate;
 mod daemon_thread_recovery;
+mod dynamic_tool_owner;
 mod dynamic_tools;
 mod effective_plugin_change;
 mod error_code;

@@ -57,6 +57,8 @@ mod current_time;
 mod cyber_access_program;
 mod daemon_update_recovery;
 mod daybreak_access;
+#[path = "dynamic_tool_owner_tests.rs"]
+mod dynamic_tool_owner;
 mod dynamic_tools;
 mod environment_add;
 mod environment_attach;

@@ -1320,6 +1320,56 @@ disconnect during refresh, and disconnect racing with callback registration.
 No upstream issue or PR has been submitted.
 
 
+# Dynamic tool namespace ownership (experimental)
+
+Experimental `dynamicTool/owner/claim {namespaces}` binds each listed dynamic
+tool namespace to the calling connection and returns `{}`. The claim is atomic,
+repeating it from the owner succeeds, and a namespace that another live
+connection owns refuses the whole claim with `-32600` and
+`data: {reason: "dynamicToolNamespaceOwned", namespace}`. Nothing is ever taken
+from a live owner.
+
+An `item/tool/call` in an owned namespace goes only to its owner, whether or
+not that connection subscribes to the thread. Only the owner's result or error
+resolves it, and it is never replayed to a resuming client. Calls in other
+namespaces, calls without a namespace and approvals keep subscriber routing.
+Namespaces that were never claimed behave exactly as before.
+
+When the owner disconnects, its namespaces become orphaned until a connection
+claims them again. A call it had received completes with a failed result
+naming `dynamicToolOwnerLost`: its outcome is unknown, so check before
+retrying. A call in an orphaned namespace never waits; it completes at once with
+`dynamicToolOwnerUnavailable`: it was not delivered and is safe to retry. Turn
+transitions retire owned calls like any other server request, and a late owner
+reply to a retired call is ignored. The recovered-turn response timeout still
+applies; no other deadline is added.
+
+RemoteCoder needs this because its gateway executes its own tools on one
+control connection, while the phone, Desktop and other clients subscribe to the
+same threads and decline or never answer those calls. Remove this patch when
+upstream provides equivalent namespace ownership.
+
+## Upstream proposal draft
+
+**Title:** Let one connection own a dynamic tool namespace
+
+Dynamic tool calls go to every connection subscribed to the thread, and the
+first reply wins. A host that registers its own tools must therefore keep a
+subscription on every thread, and any other subscriber that answers first, for
+example with a generic decline, fails the host's call. A host that briefly loses
+its connection has its pending calls replayed to whichever client resumes the
+thread next.
+
+Add an experimental `dynamicTool/owner/claim` request. Route owned calls only
+to the owner, accept only its replies, exclude them from replay, and fail them
+with distinct "not delivered" and "outcome unknown" errors when there is no
+owner or the owner disconnects after delivery. Unclaimed namespaces keep
+today's behaviour. The tests cover routing past subscribers, foreign and
+unclaimed namespaces, refusal of a second owner, reclaim after disconnect,
+rejected replies from other connections, replay exclusion, and disconnect
+racing callback registration. No upstream issue or PR has been submitted.
+
+
 ### Identified user-input acceptance
 
 A nonempty `clientUserMessageId` identifies immutable input within its exact thread.

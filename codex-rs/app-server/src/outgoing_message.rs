@@ -38,7 +38,12 @@ use tracing::Instrument;
 use tracing::Span;
 use tracing::warn;
 
+use crate::dynamic_tool_owner::DynamicToolOwners;
+use crate::dynamic_tool_owner::Route as DynamicToolRoute;
+use crate::dynamic_tool_owner::owner_lost_error;
+use crate::dynamic_tool_owner::owner_unavailable_error;
 use crate::error_code::internal_error;
+use crate::error_code::invalid_request;
 use crate::server_request_error::TURN_TRANSITION_PENDING_REQUEST_ERROR_REASON;
 pub(crate) use codex_app_server_transport::ConnectionId;
 pub(crate) use codex_app_server_transport::OutgoingError;
@@ -155,6 +160,7 @@ pub(crate) struct OutgoingMessageSender {
     verification_connections: Mutex<HashSet<ConnectionId>>,
     human_approval_connections: Mutex<HashSet<ConnectionId>>,
     replay_connections: Mutex<HashMap<ConnectionId, Arc<ReplayConnection>>>,
+    dynamic_tool_owners: Mutex<DynamicToolOwners>,
     next_server_request_id: AtomicI64,
     sender: mpsc::Sender<OutgoingEnvelope>,
     process_reply_sender: mpsc::Sender<OutgoingEnvelope>,
@@ -223,6 +229,7 @@ pub(crate) struct ThreadScopedOutgoingMessageSender {
 
 struct PendingCallbackEntry {
     external_auth_owner: Option<ConnectionId>,
+    dynamic_tool_owner: Option<ConnectionId>,
     human_approval_recipients: HashSet<ConnectionId>,
     verification_owner: Option<ConnectionId>,
     verification_auth_revision: Option<u64>,
@@ -320,19 +327,29 @@ impl ThreadScopedOutgoingMessageSender {
 
     pub(crate) async fn abort_pending_server_requests(&self) {
         self.outgoing
-            .cancel_requests_for_thread(
-                self.thread_id,
-                Some({
-                    let mut error = internal_error(
-                        "client request resolved because the turn state was changed",
-                    );
-                    error.data = Some(serde_json::json!({
-                        "reason": TURN_TRANSITION_PENDING_REQUEST_ERROR_REASON,
-                    }));
-                    error
-                }),
-            )
+            .cancel_requests_for_thread(self.thread_id, Some(turn_transition_error()))
             .await
+    }
+
+    pub(crate) async fn retire_owned_dynamic_tool_call(&self, call_id: &str) {
+        let retired = self
+            .outgoing
+            .request_id_to_callback
+            .lock()
+            .await
+            .extract_if(|_, entry| {
+                entry.dynamic_tool_owner.is_some()
+                    && entry.thread_id == Some(self.thread_id)
+                    && matches!(&entry.request, ServerRequest::DynamicToolCall { params, .. } if params.call_id == call_id)
+            })
+            .map(|(_, entry)| entry)
+            .collect::<Vec<_>>();
+        for entry in retired {
+            self.outgoing
+                .analytics_events_client
+                .track_server_request_aborted(now_unix_timestamp_ms(), entry.request.id().clone());
+            let _ = entry.callback.send(Err(turn_transition_error()));
+        }
     }
 
     pub(crate) async fn send_response<T>(&self, request_id: ConnectionRequestId, response: T)
@@ -353,6 +370,7 @@ impl OutgoingMessageSender {
             verification_connections: Mutex::new(HashSet::new()),
             human_approval_connections: Mutex::new(HashSet::new()),
             replay_connections: Mutex::new(HashMap::new()),
+            dynamic_tool_owners: Mutex::new(DynamicToolOwners::default()),
             next_server_request_id: AtomicI64::new(0),
             process_reply_sender: sender.clone(),
             sender,
@@ -395,10 +413,47 @@ impl OutgoingMessageSender {
             .lock()
             .await
             .remove(&connection_id);
-        self.request_id_to_callback.lock().await.retain(|_, entry| {
-            entry.external_auth_owner != Some(connection_id)
-                && entry.verification_owner != Some(connection_id)
-        });
+        self.dynamic_tool_owners.lock().await.orphan(connection_id);
+        let lost_tool_calls = {
+            let mut callbacks = self.request_id_to_callback.lock().await;
+            let lost = callbacks
+                .extract_if(|_, entry| entry.dynamic_tool_owner == Some(connection_id))
+                .map(|(_, entry)| entry)
+                .collect::<Vec<_>>();
+            callbacks.retain(|_, entry| {
+                entry.external_auth_owner != Some(connection_id)
+                    && entry.verification_owner != Some(connection_id)
+            });
+            lost
+        };
+        for entry in lost_tool_calls {
+            self.analytics_events_client
+                .track_server_request_aborted(now_unix_timestamp_ms(), entry.request.id().clone());
+            let _ = entry.callback.send(Err(owner_lost_error()));
+        }
+    }
+
+    pub(crate) async fn claim_dynamic_tool_namespaces(
+        &self,
+        connection_id: ConnectionId,
+        namespaces: &[String],
+    ) -> std::result::Result<(), JSONRPCErrorError> {
+        self.dynamic_tool_owners
+            .lock()
+            .await
+            .claim(connection_id, namespaces)?;
+        let open = self
+            .replay_connections
+            .lock()
+            .await
+            .contains_key(&connection_id);
+        if open {
+            return Ok(());
+        }
+        self.dynamic_tool_owners.lock().await.orphan(connection_id);
+        Err(invalid_request(
+            "a closing connection cannot claim dynamic tool namespaces",
+        ))
     }
 
     pub(crate) async fn cancel_thread_sample_request(&self, request_id: &ConnectionRequestId) {
@@ -523,6 +578,22 @@ impl OutgoingMessageSender {
         let id = self.next_request_id();
         let outgoing_message_id = id.clone();
         let request = request.request_with_id(outgoing_message_id.clone());
+        let route = self.dynamic_tool_owners.lock().await.route(&request);
+        let dynamic_tool_owner = match route {
+            DynamicToolRoute::Subscribers => None,
+            DynamicToolRoute::Owner(owner) => Some(owner),
+            DynamicToolRoute::Unavailable => {
+                return failed_request(outgoing_message_id, owner_unavailable_error());
+            }
+        };
+        let owner_recipient;
+        let connection_ids = match dynamic_tool_owner {
+            Some(owner) => {
+                owner_recipient = [owner];
+                Some(owner_recipient.as_slice())
+            }
+            None => connection_ids,
+        };
         let external_auth_owner =
             if matches!(&request, ServerRequest::ChatgptAuthTokensRefresh { .. }) {
                 let Some([owner]) = connection_ids else {
@@ -595,6 +666,7 @@ impl OutgoingMessageSender {
                 id,
                 PendingCallbackEntry {
                     external_auth_owner,
+                    dynamic_tool_owner,
                     human_approval_recipients: if requires_human_approval(&request) {
                         connection_ids.unwrap_or_default().iter().copied().collect()
                     } else {
@@ -630,6 +702,25 @@ impl OutgoingMessageSender {
                 .lock()
                 .await
                 .remove(&outgoing_message_id);
+            return (outgoing_message_id, rx_approve);
+        }
+
+        let owner_lost_before_delivery = match dynamic_tool_owner {
+            Some(owner) => {
+                let route = self.dynamic_tool_owners.lock().await.route(&request);
+                route != DynamicToolRoute::Owner(owner)
+            }
+            None => false,
+        };
+        if owner_lost_before_delivery {
+            let entry = self
+                .request_id_to_callback
+                .lock()
+                .await
+                .remove(&outgoing_message_id);
+            if let Some(entry) = entry {
+                let _ = entry.callback.send(Err(owner_unavailable_error()));
+            }
             return (outgoing_message_id, rx_approve);
         }
 
@@ -670,8 +761,16 @@ impl OutgoingMessageSender {
 
         if let Err(err) = send_result {
             warn!("failed to send request {outgoing_message_id:?} to client: {err:?}");
-            let mut request_id_to_callback = self.request_id_to_callback.lock().await;
-            request_id_to_callback.remove(&outgoing_message_id);
+            let entry = self
+                .request_id_to_callback
+                .lock()
+                .await
+                .remove(&outgoing_message_id);
+            if let Some(entry) = entry
+                && entry.dynamic_tool_owner.is_some()
+            {
+                let _ = entry.callback.send(Err(owner_unavailable_error()));
+            }
         }
         (outgoing_message_id, rx_approve)
     }
@@ -854,8 +953,10 @@ impl OutgoingMessageSender {
             .contains(&connection_id);
         let mut callbacks = self.request_id_to_callback.lock().await;
         let entry = callbacks.get(id)?;
-        if let Some(owner) = entry.external_auth_owner
-            && owner != connection_id
+        if entry
+            .external_auth_owner
+            .or(entry.dynamic_tool_owner)
+            .is_some_and(|owner| owner != connection_id)
         {
             return None;
         }
@@ -886,8 +987,10 @@ impl OutgoingMessageSender {
         let mut requests = request_id_to_callback
             .values()
             .filter_map(|entry| {
-                (entry.thread_id == Some(thread_id) && entry.verification_owner.is_none())
-                    .then_some(entry.request.clone())
+                (entry.thread_id == Some(thread_id)
+                    && entry.verification_owner.is_none()
+                    && entry.dynamic_tool_owner.is_none())
+                .then_some(entry.request.clone())
             })
             .collect::<Vec<_>>();
         requests.sort_by(|left, right| left.id().cmp(right.id()));
@@ -1242,6 +1345,23 @@ fn timestamped_server_notification(notification: ServerNotification) -> Outgoing
     })
 }
 
+fn turn_transition_error() -> JSONRPCErrorError {
+    let mut error = internal_error("client request resolved because the turn state was changed");
+    error.data = Some(serde_json::json!({
+        "reason": TURN_TRANSITION_PENDING_REQUEST_ERROR_REASON,
+    }));
+    error
+}
+
+fn failed_request(
+    id: RequestId,
+    error: JSONRPCErrorError,
+) -> (RequestId, oneshot::Receiver<ClientRequestResult>) {
+    let (sender, receiver) = oneshot::channel();
+    let _ = sender.send(Err(error));
+    (id, receiver)
+}
+
 fn requires_human_approval(request: &ServerRequest) -> bool {
     matches!(request, ServerRequest::CommandExecutionRequestApproval { params, .. }
         if params.kind == codex_app_server_protocol::CommandExecutionApprovalKind::HumanCommand)
@@ -1262,6 +1382,10 @@ mod user_verification_cancel_context_tests;
 #[cfg(test)]
 #[path = "external_auth_registration_tests.rs"]
 mod external_auth_registration_tests;
+
+#[cfg(test)]
+#[path = "dynamic_tool_owner_tests.rs"]
+mod dynamic_tool_owner_tests;
 
 #[cfg(test)]
 mod tests {
