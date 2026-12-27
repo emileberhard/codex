@@ -683,11 +683,23 @@ impl TurnRequestProcessor {
                 })?;
         self.ensure_direct_input_allowed(&request_id, thread.as_ref())
             .await?;
+        let loaded_config = thread.config().await;
         let requirements = self
             .config_manager
-            .check_thread_model_provider(thread.config().await.as_ref())
+            .check_thread_model_provider(loaded_config.as_ref())
             .await
             .map_err(|error| config_load_error(&error))?;
+        if params
+            .service_tier_for_turn
+            .as_deref()
+            .or_else(|| params.service_tier.as_ref()?.as_deref())
+            == Some("ultrafast")
+            && !loaded_config.features.service_tier_enabled("ultrafast")
+        {
+            return Err(invalid_request(
+                "Ultrafast is disabled for this loaded thread",
+            ));
+        }
         if let Some(tool_output) = &params.tool_output {
             if !params.input.is_empty() {
                 return Err(invalid_request(

@@ -1446,6 +1446,51 @@ async fn turn_start_emits_thread_scoped_warning_notification_for_trimmed_skills(
 }
 
 #[tokio::test]
+async fn turn_start_checks_ultrafast_on_the_loaded_thread() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+    let ThreadStartResponse { thread, .. } = mcp
+        .start_thread(ThreadStartParams {
+            config: Some(HashMap::from([(
+                "features.ultrafast_mode".into(),
+                json!(false),
+            )])),
+            ..Default::default()
+        })
+        .await?;
+    for (service_tier, service_tier_for_turn) in [
+        (Some(Some("ultrafast".into())), None),
+        (None, Some("ultrafast".into())),
+    ] {
+        let request = mcp
+            .send_turn_start_request(TurnStartParams {
+                thread_id: thread.id.clone(),
+                service_tier,
+                service_tier_for_turn,
+                input: vec![V2UserInput::Text {
+                    text: "Hello".into(),
+                    text_elements: Vec::new(),
+                }],
+                ..Default::default()
+            })
+            .await?;
+        let error = timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_stream_until_error_message(RequestId::Integer(request)),
+        )
+        .await??;
+        assert_eq!(error.error.code, INVALID_REQUEST_ERROR_CODE);
+        assert!(error.error.message.contains("Ultrafast"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn turn_start_sends_service_tier_id_to_model_request() -> Result<()> {
     let server = responses::start_mock_server().await;
     let body = responses::sse(vec![
