@@ -145,6 +145,7 @@ async fn viewed_image_survives_file_overwrite_and_paginated_history_reload() -> 
         .await?;
     let items_id = mcp
         .send_thread_items_list_request(ThreadItemsListParams {
+            defer_images: false,
             thread_id: thread.id.clone(),
             turn_id: None,
             cursor: None,
@@ -165,6 +166,7 @@ async fn viewed_image_survives_file_overwrite_and_paginated_history_reload() -> 
     );
     let turns_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
+            defer_images: false,
             thread_id: thread.id,
             cursor: None,
             limit: Some(1),

@@ -12,6 +12,7 @@ use pretty_assertions::assert_eq;
 
 fn message(text: &str) -> TurnItem {
     TurnItem::AgentMessage(AgentMessageItem {
+        file_environment: None,
         moderation: None,
         id: "message".into(),
         content: vec![AgentMessageContent::Text { text: text.into() }],

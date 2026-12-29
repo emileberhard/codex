@@ -178,6 +178,7 @@ async fn app_server_keeps_working_above_256_fds_and_releases_named_helpers() -> 
         .request(|request_id| ClientRequest::ThreadItemsList {
             request_id,
             params: ThreadItemsListParams {
+                defer_images: false,
                 thread_id: thread_id.clone(),
                 turn_id: None,
                 cursor: None,

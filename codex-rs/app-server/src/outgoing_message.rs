@@ -1790,8 +1790,14 @@ mod tests {
         ));
         let thread_id = ThreadId::new();
         for targets in [vec![], vec![ConnectionId(1), ConnectionId(2)]] {
-            let thread =
-                ThreadScopedOutgoingMessageSender::new(outgoing.clone(), targets, thread_id);
+            let thread = ThreadScopedOutgoingMessageSender::new(
+                outgoing.clone(),
+                crate::outgoing_message::ThreadRecipients {
+                    requests: targets.clone(),
+                    notifications: targets,
+                },
+                thread_id,
+            );
             for message in ["Queued", "Scanning"] {
                 thread
                     .send_server_notification(ServerNotification::McpToolCallProgress(

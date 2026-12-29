@@ -139,6 +139,7 @@ async fn thread_fork_cuts_the_source_turn_as_interrupted(
         .request(|request_id| ClientRequest::ThreadTurnsList {
             request_id,
             params: ThreadTurnsListParams {
+                defer_images: false,
                 thread_id: fork.id.clone(),
                 cursor: None,
                 limit: None,
@@ -331,6 +332,7 @@ fn user_input(thread_id: ThreadId, id: &str) -> RolloutItem {
 
 fn assistant_message(thread_id: ThreadId, id: &str) -> [RolloutItem; 3] {
     let item = TurnItem::AgentMessage(AgentMessageItem {
+        file_environment: None,
         moderation: None,
         id: id.to_string(),
         content: vec![AgentMessageContent::Text {

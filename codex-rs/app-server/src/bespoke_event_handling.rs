@@ -3260,7 +3260,10 @@ mod tests {
         ));
         let outgoing = ThreadScopedOutgoingMessageSender::new(
             outgoing,
-            vec![ConnectionId(1)],
+            crate::outgoing_message::ThreadRecipients {
+                requests: vec![ConnectionId(1)],
+                notifications: vec![ConnectionId(1)],
+            },
             conversation_id,
         );
         handle_error_notification(

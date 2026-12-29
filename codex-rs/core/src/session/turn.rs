@@ -717,7 +717,7 @@ pub(crate) async fn run_turn(
                 .instrument(trace_span!("run_turn.prepare_sampling_request_input"))
                 .await;
 
-            let Some((mut output, notifications)) = run_sampling_request(
+            let Some((mut output, notifications)) = Box::pin(run_sampling_request(
                 Arc::clone(&sess),
                 Arc::clone(&step_context),
                 Arc::clone(&turn_context.extension_data),
@@ -726,7 +726,7 @@ pub(crate) async fn run_turn(
                 sampling_request_input,
                 &mut unfinished_plan_id,
                 cancellation_token.child_token(),
-            )
+            ))
             .await?
             else {
                 return Ok(None);
