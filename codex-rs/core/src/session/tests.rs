@@ -13361,7 +13361,8 @@ async fn abort_review_task_emits_exited_then_aborted_and_records_history() {
             prompt: ResolvedUserInput::text("start review".into()),
         },
     )
-    .await;
+    .await
+    .expect("start turn");
 
     sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
 

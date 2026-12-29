@@ -489,7 +489,8 @@ async fn optional_inputs_survive_a_budget_retry(overflow: bool) {
             }],
             crate::tasks::RegularTask::new(),
         )
-        .await;
+        .await
+        .expect("start turn");
     loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(30), events.recv())
             .await

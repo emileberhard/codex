@@ -134,7 +134,7 @@ async fn incomplete_sample_keeps_reports_pending_for_the_next_prompt() -> anyhow
         .input_queue
         .enqueue_mailbox_communication(report(FIRST, "Report A"), Default::default())
         .await;
-    session.spawn_task(turn, Vec::new(), CompletingTask).await;
+    session.spawn_task(turn, Vec::new(), CompletingTask).await?;
     recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
 
     let mut item = ev_assistant_message("msg_partial", "")["item"].take();
@@ -156,7 +156,7 @@ async fn incomplete_sample_keeps_reports_pending_for_the_next_prompt() -> anyhow
     let second = TurnInput::InterAgentCommunication(report(SECOND, "Report B"));
     for input in [vec![], vec![second]] {
         let next = session.new_default_turn().await;
-        session.spawn_task(next, input, RegularTask::new()).await;
+        session.spawn_task(next, input, RegularTask::new()).await?;
         recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
     }
     let [first, next]: [_; 2] = requests.requests().try_into().expect("two samples");

@@ -1135,6 +1135,11 @@ async fn suspension_prevents_a_wake_while_joining_the_worker() {
         .cancellation_token
         .clone();
 
+    session
+        .services
+        .local_agent_runtime
+        .request_suspension(session.thread_id)
+        .expect("suspend the native agent tree");
     // Poll only until suspension has taken the task. Hold the join open while mail arrives.
     let suspension = crate::session::turn_suspension::suspend_turn_and_shutdown(
         &session,
@@ -1148,7 +1153,10 @@ async fn suspension_prevents_a_wake_while_joining_the_worker() {
         result = &mut suspension => panic!("suspension ended before joining the worker: {result:?}"),
     }
     assert_leaves_worker_mail_queued(&session).await;
-    suspension.await.expect("finish suspension");
+    assert!(matches!(
+        suspension.await.expect("finish suspension"),
+        codex_protocol::turn_input::SuspendTurnOutcome::Suspended { turn_id } if turn_id == turn.sub_id
+    ));
 }
 
 #[tokio::test]

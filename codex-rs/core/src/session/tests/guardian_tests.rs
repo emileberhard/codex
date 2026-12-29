@@ -1475,7 +1475,10 @@ async fn failed_private_guardian_review_flushes_without_requesting_a_checkpoint(
         misalignment: None,
     });
 
-    session.spawn_task(turn, Vec::new(), CompletingTask).await;
+    session
+        .spawn_task(turn, Vec::new(), CompletingTask)
+        .await
+        .expect("start turn");
     let event = recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
     assert!(matches!(
         event.msg,
@@ -1523,7 +1526,7 @@ async fn guardian_completion_flushes_deferred_nfs_metadata_before_shutdown() -> 
     };
     assert_eq!(read_model().await, None);
 
-    session.spawn_task(turn, Vec::new(), CompletingTask).await;
+    session.spawn_task(turn, Vec::new(), CompletingTask).await?;
     let event = recv_terminal_event(&events, TerminalEventKind::TurnComplete).await;
     assert!(matches!(
         event.msg,
