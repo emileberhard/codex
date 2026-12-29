@@ -825,7 +825,7 @@ impl Session {
                 initial_input,
                 task.outcome_handoff,
                 task.slot_released,
-                task.idle_handoff.clone(),
+                task.idle_handoff,
                 sampling_interrupted,
             )
         };
