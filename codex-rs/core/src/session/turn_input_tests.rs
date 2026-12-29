@@ -9,6 +9,8 @@ use crate::session::tests::make_session_and_context_with_rx;
 use crate::session::tests::make_thread_for_session;
 use crate::session::tests::submit_steer_only;
 use crate::state::TaskKind;
+use crate::tasks::SessionTask;
+use crate::tasks::SessionTaskResult;
 use codex_features::Feature;
 use codex_protocol::AgentPath;
 use codex_protocol::config_types::ApprovalsReviewer;
@@ -32,6 +34,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use core_test_support::test_codex::local_selections;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 fn user_message(text: &str) -> ResponseItem {
@@ -66,7 +69,7 @@ async fn submit_start_only(
 #[test_case(true; "queued work wins")]
 #[tokio::test]
 async fn guarded_compaction_waits_for_idle_contributors(start_next: bool) {
-    struct GatedTask(tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>);
+    struct GatedTask(tokio::sync::oneshot::Receiver<()>);
     impl SessionTask for GatedTask {
         fn kind(&self) -> TaskKind {
             TaskKind::Regular
@@ -75,14 +78,13 @@ async fn guarded_compaction_waits_for_idle_contributors(start_next: bool) {
             "session_task.gated_compaction_test"
         }
         async fn run(
-            self: Arc<Self>,
+            self,
             _session: Arc<Session>,
             _ctx: Arc<TurnContext>,
             _input: Vec<TurnInput>,
             _cancellation_token: CancellationToken,
         ) -> SessionTaskResult {
-            let gate = self.0.lock().await.take().expect("one task run");
-            gate.await.expect("task gate remains open");
+            self.0.await.expect("task gate remains open");
             Ok(None)
         }
     }
@@ -155,11 +157,7 @@ async fn guarded_compaction_waits_for_idle_contributors(start_next: bool) {
     assert!(contributor.thread.set(Arc::downgrade(&thread)).is_ok());
     let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
     session
-        .spawn_task(
-            Arc::clone(&turn),
-            Vec::new(),
-            GatedTask(tokio::sync::Mutex::new(Some(finish_rx))),
-        )
+        .spawn_task(Arc::clone(&turn), Vec::new(), GatedTask(finish_rx))
         .await
         .expect("start turn");
     finish_tx.send(()).expect("task running");
@@ -1122,8 +1120,9 @@ async fn suspension_prevents_a_wake_while_joining_the_worker() {
         .expect("enable agent-message wakes");
     crate::session::tests::attach_thread_persistence(setup).await;
     session
-        .spawn_task(turn, Vec::new(), NeverEndingTask::regular())
-        .await;
+        .spawn_task(Arc::clone(&turn), Vec::new(), NeverEndingTask::regular())
+        .await
+        .expect("start turn");
     let cancel = session
         .active_turn
         .lock()
@@ -1137,8 +1136,11 @@ async fn suspension_prevents_a_wake_while_joining_the_worker() {
         .clone();
 
     // Poll only until suspension has taken the task. Hold the join open while mail arrives.
-    let suspension =
-        crate::session::turn_suspension::suspend_turn_and_shutdown(&session, "suspend".into());
+    let suspension = crate::session::turn_suspension::suspend_turn_and_shutdown(
+        &session,
+        "suspend".into(),
+        &turn.sub_id,
+    );
     tokio::pin!(suspension);
     tokio::select! {
         biased;

@@ -12,6 +12,7 @@ fn image(byte: u8) -> EncodedImage {
         source_height: 1,
         width: 1,
         height: 1,
+        sanitized_color: None,
     }
 }
 

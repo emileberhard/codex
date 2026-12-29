@@ -945,7 +945,7 @@ fn preserves_agent_message_metadata_in_legacy_history() {
         turns[0].items[0].payload,
         ThreadItemPayload::AgentMessage {
             moderation: None,
-            id: "item-1".into(),
+            id: message.id,
             text: "Final reply".into(),
             phase: Some(CoreMessagePhase::FinalAnswer),
             memory_citation: None,

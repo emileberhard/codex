@@ -312,6 +312,7 @@ async fn v2_api_queue_only_preserves_lazy_recipient() {
                 message: AgentMessage::Plaintext("native API caller".into()),
                 mode: MessageDeliveryMode::QueueOnly,
                 source_tool_call_id: None,
+                source_response_id: None,
             },
             start_options: TurnStartOptions::default(),
         })

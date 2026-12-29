@@ -1,7 +1,5 @@
 // Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use crate::McpRefreshReason;
-use crate::SleepFuture;
-use crate::SleepRequest;
 use crate::agent::LocalAgentControl;
 use codex_mcp::McpServerKey;
 use codex_protocol::ContextWindowId;
