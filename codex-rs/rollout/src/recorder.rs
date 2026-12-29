@@ -1664,7 +1664,9 @@ fn fill_missing_thread_item_metadata(item: &mut ThreadItem, state_item: ThreadIt
     if item.first_user_message.is_none() {
         item.first_user_message = first_user_message;
     }
-    item.thread_source = thread_source;
+    if thread_source.is_some() {
+        item.thread_source = thread_source;
+    }
     item.section = section;
     item.project_id = project_id;
     item.daybreak_enabled = daybreak_enabled;

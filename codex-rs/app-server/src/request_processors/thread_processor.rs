@@ -6068,6 +6068,7 @@ impl ThreadRequestProcessor {
         }
         let loaded_parent_settings = loaded_parent_snapshot
             .as_ref()
+            .filter(|_| paginated_source && needs_latest_settings)
             .map(PersistedResumeSettings::from);
         let latest_settings_history = if paginated_source
             && (needs_latest_settings || restore_service_tier)
