@@ -1209,7 +1209,14 @@ async fn thread_search_returns_content_matches() -> Result<()> {
         /*git_info*/ None,
     )?;
 
-    let mut mcp = init_mcp(codex_home.path()).await?;
+    // Personal ripgrep limits must not hide matching chats.
+    let rg_config = codex_home.path().join("ripgreprc");
+    fs::write(&rg_config, "--max-filesize=1\n")?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .with_env_overrides(&[("RIPGREP_CONFIG_PATH", rg_config.to_str())])
+        .build_initialized()
+        .await?;
     let request_id = mcp
         .send_thread_search_request(codex_app_server_protocol::ThreadSearchParams {
             include_attached_threads: false,
@@ -3384,7 +3391,7 @@ async fn thread_list_archived_filter() -> Result<()> {
 }
 
 #[tokio::test]
-async fn thread_list_keeps_archived_threads_without_previews() -> Result<()> {
+async fn thread_list_preserves_archived_thread_sources_without_previews() -> Result<()> {
     let codex_home = TempDir::new()?;
     create_minimal_config(codex_home.path())?;
     let mut archived_ids = Vec::new();
@@ -3392,14 +3399,24 @@ async fn thread_list_keeps_archived_threads_without_previews() -> Result<()> {
         ("2025-03-01T09-00-00", "2025-03-01T09:00:00Z"),
         ("2025-03-01T10-00-00", "2025-03-01T10:00:00Z"),
     ] {
-        archived_ids.push(create_fake_rollout(
+        let id = create_fake_rollout(
             codex_home.path(),
             timestamp,
             metadata_timestamp,
             "",
             Some("mock_provider"),
             /*git_info*/ None,
-        )?);
+        )?;
+        let path = rollout_path(codex_home.path(), timestamp, &id);
+        let rollout = fs::read_to_string(&path)?;
+        let mut lines = rollout.lines();
+        let mut header: serde_json::Value = serde_json::from_str(lines.next().expect("header"))?;
+        header["payload"]["thread_source"] = json!("internal");
+        fs::write(
+            path,
+            format!("{header}\n{}\n", lines.collect::<Vec<_>>().join("\n")),
+        )?;
+        archived_ids.push(id);
     }
     let mut mcp = init_mcp(codex_home.path()).await?;
     for thread_id in &archived_ids {
@@ -3432,6 +3449,10 @@ async fn thread_list_keeps_archived_threads_without_previews() -> Result<()> {
                 .await?;
             for thread in page.data {
                 assert_eq!(thread.preview, "");
+                assert_eq!(
+                    serde_json::to_value(thread.thread_source)?,
+                    json!("internal")
+                );
                 found_ids.push(thread.id);
             }
             cursor = page.next_cursor;

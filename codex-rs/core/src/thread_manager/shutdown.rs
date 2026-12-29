@@ -1,17 +1,13 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Unloads locally controlled idle MAv2 children and exposes tracked agent-tree teardown.
 
 use super::ThreadManager;
-use super::ThreadManagerState;
 use crate::CodexThread;
 use crate::agent::control::AgentTreeShutdownState;
 use crate::state::TaskKind;
-use codex_history::ResponseItemEnvelope;
-use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
-use codex_thread_store::LiveThread;
-use codex_thread_store::ResumeThreadParams;
 use codex_thread_store::ThreadStoreError;
 use std::collections::HashMap;
 use std::fmt;
@@ -226,6 +222,16 @@ impl ThreadManager {
         &self,
         thread: Arc<crate::CodexThread>,
     ) -> CodexResult<crate::ThreadEvictionOutcome> {
+        self.try_evict_v2_thread_with_policy(thread, crate::ThreadEvictionPolicy::Standard)
+            .await
+    }
+
+    /// As for `try_evict_v2_thread`, with additional safeguards for observed sessions.
+    pub async fn try_evict_v2_thread_with_policy(
+        &self,
+        thread: Arc<crate::CodexThread>,
+        policy: crate::ThreadEvictionPolicy,
+    ) -> CodexResult<crate::ThreadEvictionOutcome> {
         // Backend selection is fixed before the manager is shared or starts any threads.
         if self.state.agent_control_factory.is_some() {
             return Err(CodexErr::InvalidRequest(
@@ -235,7 +241,9 @@ impl ThreadManager {
         let Ok(membership) = thread.session.services.local_agent_runtime.admit_start() else {
             return Ok(crate::ThreadEvictionOutcome::Busy);
         };
-        self.state.try_evict_v2_thread(thread, &membership).await
+        self.state
+            .try_evict_v2_thread(thread, &membership, policy)
+            .await
     }
 
     /// Requests shutdown of a loaded thread and every session sharing its local runtime.
@@ -256,55 +264,5 @@ impl ThreadManager {
                 .local_agent_runtime
                 .request_shutdown(),
         })
-    }
-}
-
-impl ThreadManagerState {
-    /// An evicted parent has no session to consume queue-only mail. After the live
-    /// writers stop, reopen its writer long enough to save its unread results.
-    pub(crate) async fn save_evicted_parent_results(
-        &self,
-        parent: ThreadId,
-        config: &crate::config::Config,
-        history_mode: codex_protocol::protocol::ThreadHistoryMode,
-        results: &[crate::PendingAgentMessage],
-    ) -> codex_thread_store::ThreadStoreResult<()> {
-        let params = ResumeThreadParams {
-            thread_id: parent,
-            rollout_path: None,
-            history: None,
-            history_revision: None,
-            include_archived: false,
-            metadata: config.thread_persistence_metadata(),
-        };
-        let (writer, _) = LiveThread::resume(
-            Arc::clone(&self.thread_store),
-            history_mode,
-            params,
-            /*resume_preparation*/ None,
-        )
-        .await?;
-        let items = results
-            .iter()
-            .flat_map(|message| {
-                [
-                    RolloutItem::InterAgentCommunicationMetadata {
-                        trigger_turn: message.trigger_turn,
-                    },
-                    RolloutItem::ResponseItem(ResponseItemEnvelope::new(
-                        crate::session::session::Session::inter_agent_history_item(message, config),
-                    )),
-                ]
-            })
-            .collect::<Vec<_>>();
-        let saved = writer.append_items(&items).await;
-        // Shutdown flushes pending items and always releases the acquired writer.
-        saved.and(writer.shutdown().await)?;
-        for result in results {
-            if let Some(write) = result.consumed(parent) {
-                write.confirm();
-            }
-        }
-        Ok(())
     }
 }

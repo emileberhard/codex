@@ -384,6 +384,9 @@ pub async fn reload_user_config(sess: &Arc<Session>) {
     Box::pin(sess.reload_user_config_layer()).await;
 }
 
+/// Marks the turn created by `Op::Compact`. Inline compaction stays on the original turn.
+pub(super) struct StandaloneCompaction;
+
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     let local_reset = sess.enabled(Feature::TokenBudget);
     // Reject invalid settings before interrupting. Ordinary turn construction
@@ -435,6 +438,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         turn_context
     };
 
+    turn_context.extension_data.insert(StandaloneCompaction);
     if let Err(err) = sess
         .spawn_task(Arc::clone(&turn_context), Vec::new(), CompactTask)
         .await
@@ -478,6 +482,9 @@ pub async fn set_thread_memory_mode(sess: &Arc<Session>, sub_id: String, mode: T
 }
 
 pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
+    // An idle callback can resume after shutdown, even on threads without a reporter.
+    sess.shutting_down.cancel();
+    sess.cancel_cloud_catalog_refreshes();
     sess.approval_publications.close();
     if let Some(reporting) = &sess.outcome_reporting {
         reporting.handoffs.close();
@@ -485,12 +492,7 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     let runtime = &sess.services.local_agent_runtime;
     let wakes_root = runtime.suspension_root() == Some(sess.thread_id)
         && (sess.has_outstanding_durable_sleep() || sess.should_wake_on_agent_messages().await);
-    let startup_prewarm = {
-        let mut state = sess.state.lock().await;
-        // Stop admission and take the current warmup together so resume cannot replace it.
-        state.shutting_down = true;
-        state.take_session_startup_prewarm()
-    };
+    let startup_prewarm = sess.state.lock().await.take_session_startup_prewarm();
     if let Some(startup_prewarm) = startup_prewarm {
         startup_prewarm.abort().await;
     }

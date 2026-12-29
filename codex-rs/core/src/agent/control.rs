@@ -83,6 +83,7 @@ mod interrupt;
 mod legacy;
 mod residency;
 pub use residency::ThreadEvictionOutcome;
+pub use residency::ThreadEvictionPolicy;
 mod resume;
 mod root_handoff;
 pub(crate) use root_handoff::guardian_mcp_handoff;
@@ -312,57 +313,59 @@ impl LocalAgentControl {
             let (thread, guard) = {
                 let threads = state.threads.read().await;
                 let thread = threads.get(&agent_id);
-                if !communication.trigger_turn && thread.is_none() {
-                    drop(threads);
-                    // Unloaded recipients receive durable mail; a reporting child already
-                    // holds membership until it publishes the result.
-                    let admission = self.runtime.acquire_new_work_admission()?;
-                    let membership = (!terminal_result)
-                        .then(|| self.runtime.admit_start())
-                        .transpose()?;
-                    self.runtime.ensure_agent_known(agent_id)?;
-                    let submission_id = Uuid::now_v7().to_string();
-                    communication.id.get_or_insert_with(|| {
-                        codex_protocol::ResponseItemId::with_suffix("amsg", Uuid::now_v7())
-                    });
-                    let delivery = publish();
-                    let state = Arc::clone(state);
-                    return tokio::spawn(async move {
-                        let _admission = admission;
-                        let _membership = membership;
-                        state
-                            .checkpoint_unloaded_agent_mail(agent_id, vec![communication])
-                            .await?;
-                        if let Some(write) = delivery
-                            .as_ref()
-                            .and_then(|delivery| delivery.consumed(agent_id))
-                        {
-                            write.confirm();
-                        }
-                        crate::agent_communication::emit_agent_communication_send(
-                            &submission_id,
-                            &context,
-                            log_content.as_deref(),
-                            agent_id,
-                        );
-                        crate::agent_communication::emit_agent_communication_receive(
-                            &submission_id,
-                        );
-                        Ok(submission_id)
-                    })
-                    .await
-                    .map_err(|err| {
-                        CodexErr::Fatal(format!("agent mail checkpoint task failed: {err}"))
-                    })?;
-                }
                 let guard = thread
                     .filter(|_| terminal_result)
                     .and_then(|thread| Arc::clone(&thread.residency_gate).try_read_owned().ok());
-                let thread = thread.cloned().ok_or(CodexErr::ThreadNotFound(agent_id))?;
-                if guard.is_some() {
-                    self.runtime.touch_v2_recipient(&thread);
+                let thread = thread.cloned();
+                if let Some(thread) = &thread
+                    && guard.is_some()
+                {
+                    self.runtime.touch_v2_recipient(thread);
                 }
                 (thread, guard)
+            };
+            let Some(thread) = thread else {
+                if communication.trigger_turn {
+                    return Err(CodexErr::ThreadNotFound(agent_id));
+                }
+                // Unloaded recipients receive durable mail; a reporting child already
+                // holds membership until it publishes the result.
+                let admission = self.runtime.acquire_new_work_admission()?;
+                let membership = (!terminal_result)
+                    .then(|| self.runtime.admit_start())
+                    .transpose()?;
+                self.runtime.ensure_agent_known(agent_id)?;
+                let submission_id = Uuid::now_v7().to_string();
+                communication.id.get_or_insert_with(|| {
+                    codex_protocol::ResponseItemId::with_suffix("amsg", Uuid::now_v7())
+                });
+                let delivery = publish();
+                let state = Arc::clone(state);
+                return tokio::spawn(async move {
+                    let _admission = admission;
+                    let _membership = membership;
+                    state
+                        .checkpoint_unloaded_agent_mail(agent_id, vec![communication])
+                        .await?;
+                    if let Some(write) = delivery
+                        .as_ref()
+                        .and_then(|delivery| delivery.consumed(agent_id))
+                    {
+                        write.confirm();
+                    }
+                    crate::agent_communication::emit_agent_communication_send(
+                        &submission_id,
+                        &context,
+                        log_content.as_deref(),
+                        agent_id,
+                    );
+                    crate::agent_communication::emit_agent_communication_receive(&submission_id);
+                    Ok(submission_id)
+                })
+                .await
+                .map_err(|err| {
+                    CodexErr::Fatal(format!("agent mail checkpoint task failed: {err}"))
+                })?;
             };
             let guard = match guard {
                 Some(guard) => Some(guard),

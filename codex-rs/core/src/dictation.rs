@@ -133,8 +133,8 @@ pub(super) async fn prepare(
             .collect::<io::Result<Vec<_>>>()
     })
     .await??;
-    let mut content =
-        to_annotated_content(&mut envelope.item).expect("client input is rendered as a message");
+    let mut content = to_annotated_content(&mut envelope.item)
+        .ok_or_else(|| io::Error::other("dictation input was not rendered as a message"))?;
     let mut alternates = BTreeMap::new();
     let mut deliveries = Vec::with_capacity(prepared.len());
     for (ordinal, (position, dictation, audio)) in prepared.into_iter().enumerate() {

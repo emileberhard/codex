@@ -12,6 +12,7 @@ use std::ops::Mul;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -39,6 +40,7 @@ use crate::dynamic_tools::DynamicToolSpec;
 use crate::error::Result as CodexResult;
 use crate::items::AgentMessageDelivery;
 use crate::items::AsyncUserInputQuestion;
+use crate::items::MessageFileEnvironment;
 use crate::items::TurnItem;
 use crate::mcp::CallToolResult;
 use crate::mcp::RequestId;
@@ -1775,6 +1777,9 @@ pub enum EventMsg {
 
     McpToolCallBegin(McpToolCallBeginEvent),
 
+    /// Transient progress for an existing MCP tool call.
+    McpToolCallProgress(McpToolCallProgressEvent),
+
     McpToolCallEnd(McpToolCallEndEvent),
 
     WebSearchBegin(WebSearchBeginEvent),
@@ -2230,6 +2235,7 @@ pub enum CodexErrorInfo {
     ApiKeySpendLimitExceeded,
     ProjectSpendLimitExceeded,
     OrganizationSpendLimitExceeded,
+    GatewaySpendLimitExceeded,
     RateLimitExceeded,
     FlexUnavailable,
     ServerOverloaded,
@@ -2280,6 +2286,7 @@ impl CodexErrorInfo {
                 | Self::ApiKeySpendLimitExceeded
                 | Self::ProjectSpendLimitExceeded
                 | Self::OrganizationSpendLimitExceeded
+                | Self::GatewaySpendLimitExceeded
         )
     }
 
@@ -2293,6 +2300,7 @@ impl CodexErrorInfo {
             | Self::ApiKeySpendLimitExceeded
             | Self::ProjectSpendLimitExceeded
             | Self::OrganizationSpendLimitExceeded
+            | Self::GatewaySpendLimitExceeded
             | Self::RateLimitExceeded
             | Self::FlexUnavailable
             | Self::ServerOverloaded
@@ -2344,6 +2352,29 @@ pub struct GuardianResponseAttribution {
     /// Whether Core received an incomplete-response error with usage.
     #[serde(default)]
     pub incomplete_error: bool,
+}
+
+/// Response-scoped duration aggregates computed by Rust Responses on local clocks.
+/// This boundary is upstream of ChatGPT delivery and is not an exact harness residual.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineTiming {
+    pub version: u32,
+    pub complete: bool,
+    pub boundary: InferenceTimingBoundary,
+    #[serde(alias = "num_engine_calls")]
+    pub num_engine_calls: u32,
+    #[serde(alias = "engine_service_ttft_ms")]
+    pub engine_service_ttft_ms: Option<f64>,
+    #[serde(alias = "engine_service_sampling_ms")]
+    pub engine_service_sampling_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceTimingBoundary {
+    FirstOutputTextOrRefusal,
+    ResponseEnd,
 }
 
 /// Exact usage and metadata reported by one upstream Responses API completion.
@@ -3075,6 +3106,9 @@ pub struct AgentMessageEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub questions: Option<Vec<AsyncUserInputQuestion>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub file_environment: Option<MessageFileEnvironment>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
@@ -3108,7 +3142,7 @@ pub struct UserMessageEvent {
     /// to replay in legacy UI history events and correspond to images sent to
     /// the model.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub images: Option<Vec<String>>,
+    pub images: Option<Vec<Arc<str>>>,
     /// Detail hints for `images`, indexed in parallel. Missing entries imply
     /// default image detail behavior.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3319,6 +3353,13 @@ pub struct McpToolCallBeginEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub read_only_hint: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS, PartialEq)]
+pub struct McpToolCallProgressEvent {
+    pub call_id: String,
+    pub turn_id: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS, PartialEq)]
@@ -6064,7 +6105,7 @@ mod tests {
                 id: "ig-1".into(),
                 status: "in_progress".into(),
                 revised_prompt: None,
-                result: String::new(),
+                result: Arc::default(),
                 saved_path: None,
             }),
             started_at_ms: 0,
@@ -6191,7 +6232,7 @@ mod tests {
                 assert_eq!(
                     event.image,
                     GeneratedImageRef::Inline {
-                        result: "Zm9v".to_string(),
+                        result: Arc::from("Zm9v"),
                     }
                 );
                 assert_eq!(
@@ -6311,6 +6352,7 @@ mod tests {
             item: TurnItem::CommandExecution(CommandExecutionItem {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: "exec-1".into(),
                 plugin_id: Some("sample@openai-curated".into()),
                 script_path: Some("scripts/run.py".into()),
@@ -6337,6 +6379,7 @@ mod tests {
             item: TurnItem::CommandExecution(CommandExecutionItem {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: "exec-1".into(),
                 plugin_id: Some("sample@openai-curated".into()),
                 script_path: Some("scripts/run.py".into()),
@@ -6739,7 +6782,7 @@ mod tests {
         assert_eq!(event.message, "hello");
         assert_eq!(
             event.images,
-            Some(vec!["https://example.com/image.png".to_string()])
+            Some(vec![Arc::from("https://example.com/image.png")])
         );
         assert_eq!(event.image_details, Vec::<Option<ImageDetail>>::new());
         assert_eq!(event.file_ids, None);
@@ -6761,7 +6804,7 @@ mod tests {
         let mut item = UserMessageItem::new(&[
             crate::user_input::UserInput::Image {
                 image: crate::models::ImageReference::Inline {
-                    image_url: "https://example.com/first.png".to_string(),
+                    image_url: Arc::from("https://example.com/first.png"),
                 },
                 detail: Some(ImageDetail::Original),
             },
@@ -6773,7 +6816,7 @@ mod tests {
             },
             crate::user_input::UserInput::Image {
                 image: crate::models::ImageReference::Inline {
-                    image_url: "https://example.com/second.png".to_string(),
+                    image_url: Arc::from("https://example.com/second.png"),
                 },
                 detail: None,
             },
@@ -6806,8 +6849,8 @@ mod tests {
         assert_eq!(
             event.images,
             Some(vec![
-                "https://example.com/first.png".to_string(),
-                "https://example.com/second.png".to_string(),
+                Arc::from("https://example.com/first.png"),
+                Arc::from("https://example.com/second.png"),
             ])
         );
         assert_eq!(event.client_id, Some("client-message-1".to_string()));

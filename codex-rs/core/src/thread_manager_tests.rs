@@ -4119,6 +4119,7 @@ fn completed_legacy_event_history_is_not_mid_turn() {
         })),
         RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
             source_item: None,
+            file_environment: None,
             moderation: None,
             message: "done".to_string(),
             phase: None,

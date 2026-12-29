@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::ModelClient;
@@ -278,13 +279,7 @@ async fn bedrock_function_continuation_replays_assistant_commentary(
             "start_index": 0, "end_index": 6
         }]}
     ]);
-    let mut expected_content = commentary["item"]["content"].clone();
-    if provider_id == AMAZON_BEDROCK_PROVIDER_ID {
-        expected_content[0]
-            .as_object_mut()
-            .expect("output text part")
-            .remove("annotations");
-    }
+    let expected_content = commentary["item"]["content"].clone();
     let reasoning = ev_reasoning_item("rs_plan", &[], &[]);
     let mut answer = ev_assistant_message("msg_answer", "Checked.");
     answer["item"]["phase"] = json!("final_answer");
@@ -695,6 +690,10 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
             path: missing.clone(),
             dictation: None,
         },
+        UserInput::Text {
+            text: "</audio>".into(),
+            text_elements: Vec::new(),
+        },
     ];
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(input.clone()))
@@ -716,10 +715,11 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
     let request = response_mock.single_request();
     assert!(request.has_content_kinds(&[
         "user.audio",
-        "user.text",
-        "user.text",
+        "user.audio_preparation_error",
+        "audio.wrapper",
         "user.audio",
-        "user.text",
+        "audio.wrapper",
+        "user.audio_preparation_error",
         "user.text"
     ]));
     let user_message = request
@@ -756,6 +756,7 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
                 "type": "input_text",
                 "text": format!("Codex could not read the local audio at `{missing}`: {missing_error}"),
             },
+            {"type": "input_text", "text": "</audio>"},
         ])
     );
 
@@ -1436,7 +1437,7 @@ async fn resume_replays_legacy_js_repl_image_rollout_shapes() {
                 role: "user".to_string(),
                 content: vec![ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: legacy_image_url.to_string(),
+                        image_url: Arc::from(legacy_image_url),
                     },
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 }],
@@ -1580,7 +1581,7 @@ async fn resume_replays_image_tool_outputs_with_detail() {
                 output: FunctionCallOutputPayload::from_content_items(vec![
                     FunctionCallOutputContentItem::InputImage {
                         image: ImageReference::Inline {
-                            image_url: image_url.to_string(),
+                            image_url: Arc::from(image_url),
                         },
                         detail: Some(ImageDetail::Original),
                     },
@@ -1612,7 +1613,7 @@ async fn resume_replays_image_tool_outputs_with_detail() {
                 output: FunctionCallOutputPayload::from_content_items(vec![
                     FunctionCallOutputContentItem::InputImage {
                         image: ImageReference::Inline {
-                            image_url: image_url.to_string(),
+                            image_url: Arc::from(image_url),
                         },
                         detail: Some(ImageDetail::Original),
                     },
@@ -4274,7 +4275,7 @@ async fn incomplete_response_is_terminal(
         config.model_provider.request_max_retries = Some(0);
     });
     let test = if let Some(server) = &websocket_server {
-        builder.build_with_websocket_server(server).await?
+        builder.build_with_prewarmed_websocket(server).await?
     } else {
         builder.build_with_auto_env(&server).await?
     };

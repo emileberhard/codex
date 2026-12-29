@@ -199,6 +199,7 @@ mod tests {
             })),
             RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
                 source_item: None,
+                file_environment: None,
                 moderation: None,
                 message: "first answer".to_string(),
                 phase: None,

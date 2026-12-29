@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Exercises daemon compatibility recovery through real TUI startup.
 
 use super::focus_palette::PtyCodex;

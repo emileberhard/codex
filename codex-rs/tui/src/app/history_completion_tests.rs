@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Pagination boundaries preserve grouped item rendering and attach completion metadata once.
 
 #![cfg(test)]

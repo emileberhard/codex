@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use anyhow::Result;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
@@ -26,6 +27,7 @@ use codex_protocol::realtime::RealtimeItem;
 use codex_protocol::realtime::RealtimeItemContent;
 use codex_protocol::realtime::RealtimeTranscriptRole;
 use codex_protocol::user_input::UserInput;
+use codex_rollout::RolloutImageMode;
 use codex_rollout::RolloutItem;
 use codex_thread_store::AppendThreadItemsParams;
 use codex_thread_store::CreateThreadParams;
@@ -85,6 +87,7 @@ fn create_params(codex_home: &Path, thread_id: ThreadId) -> CreateThreadParams {
             cwd: Some(codex_home.to_path_buf()),
             model_provider: "mock_provider".to_string(),
             memory_mode: ThreadMemoryMode::Enabled,
+            rollout_image_mode: RolloutImageMode::Inline,
         },
     }
 }
@@ -289,6 +292,7 @@ async fn timeline_pages_mix_items_and_resolve_the_opening_realtime_session() -> 
             request_id,
             params: ThreadItemsListParams {
                 thread_id: thread_id.to_string(),
+                defer_images: false,
                 turn_id: None,
                 cursor: None,
                 limit: Some(10),

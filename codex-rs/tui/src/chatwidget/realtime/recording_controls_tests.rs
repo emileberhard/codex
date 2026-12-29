@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Rendering and capture-state regressions for live recording controls.
 
 use super::*;
@@ -534,7 +533,7 @@ async fn stopping_voice_clears_recording_title_without_restoring_cleared_titles(
             chat.clear_managed_terminal_title().expect("title clears");
         }
         chat.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
-        chat.on_realtime_conversation_closed(/*reason*/ Some("requested".into()), false);
+        chat.on_realtime_conversation_closed(/*reason*/ Some("requested".into()));
         assert_eq!(
             chat.last_terminal_title.as_deref(),
             (thread_title && !clear_title).then_some("voice session")

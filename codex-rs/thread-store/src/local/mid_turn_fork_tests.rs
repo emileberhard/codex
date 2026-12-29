@@ -219,6 +219,7 @@ async fn paginated_source(codex_home: &Path) -> (LocalThreadStore, ThreadId) {
             initial_window_id: codex_protocol::ContextWindowId::new_uuid_v7(),
             runtime_workspace_roots: None,
             metadata: ThreadPersistenceMetadata {
+                rollout_image_mode: codex_rollout::RolloutImageMode::Inline,
                 cwd: Some(std::env::current_dir().expect("cwd")),
                 model_provider: "test-provider".to_string(),
                 memory_mode: ThreadMemoryMode::Enabled,

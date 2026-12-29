@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Audio preparation and duration-based token estimates for model inputs.
 
 use base64::Engine;
@@ -30,6 +31,9 @@ use symphonia::core::meta::MetadataOptions;
 use tracing::warn;
 
 mod mp4;
+mod wav;
+
+pub use wav::wav_duration_seconds;
 
 const AUDIO_PROCESSING_ERROR_PLACEHOLDER: &str =
     "audio content omitted because it could not be processed";
@@ -363,6 +367,10 @@ fn decoded_sample_count(
     let declared = timing.map(|(time_base, duration)| {
         normalized_samples(duration.get(), time_base.numer.get(), time_base.denom.get())
     });
+    // FFmpeg cannot fill in the lengths when writing a WAV to a pipe.
+    if declared.is_none() && format.format_info().format == FORMAT_ID_WAVE {
+        return wav::streamed_sample_count(bytes);
+    }
     // An incomplete MP4 fragment can look like clean end-of-stream to the
     // demuxer. Check box boundaries and count samples without reading payloads.
     if format.format_info().format == FORMAT_ID_ISOMP4 {

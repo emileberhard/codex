@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use std::time::Duration;
 
 use codex_protocol::ThreadId;
@@ -317,6 +318,7 @@ fn projected_items_report_post_projection_bytes() {
         turn_id: "turn".to_string(),
         item: TurnItem::CommandExecution(CommandExecutionItem {
             sandbox_type: None,
+            executor_environment_id: None,
             model_context: None,
             id: "exec".to_string(),
             plugin_id: None,

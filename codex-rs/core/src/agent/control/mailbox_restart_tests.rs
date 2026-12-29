@@ -200,6 +200,7 @@ impl MailFixture {
                 history_revision: None,
                 include_archived: false,
                 metadata: codex_thread_store::ThreadPersistenceMetadata {
+                    rollout_image_mode: codex_rollout::RolloutImageMode::Inline,
                     cwd: Some(stored.cwd),
                     model_provider: stored.model_provider,
                     memory_mode: codex_protocol::protocol::ThreadMemoryMode::Enabled,

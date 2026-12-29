@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Preserve voice answers and accepted transcripts across thread-widget replacement.
 //!
 //! A queued speech command can outlive its widget. Retain its bounded final
@@ -148,40 +147,12 @@ impl BackendThreads {
         notification: &ServerNotification,
     ) {
         if let ServerNotification::TurnStarted(started) = notification
-            && let Some(replay) = self.pending_realtime_transcript_replay.get_mut(&thread_id)
+            && let Some(records) = self.pending_realtime_transcript_replay.get_mut(&thread_id)
         {
-            for record in &mut replay.records {
+            for record in records {
                 if record.complete && record.before_turn_id.is_none() {
                     record.before_turn_id = Some(started.turn.id.clone());
                 }
-            }
-        }
-        if matches!(notification, ServerNotification::ThreadRealtimeStarted(_))
-            && let Some(replay) = self.pending_realtime_transcript_replay.get_mut(&thread_id)
-        {
-            if let Some(partial) = replay
-                .records
-                .iter_mut()
-                .rev()
-                .find(|record| record.role == "assistant" && !record.complete)
-            {
-                partial.complete = true;
-            }
-            replay.assistant_output = Default::default();
-        }
-        if let ServerNotification::ThreadRealtimeError(error) = notification
-            && error.terminal == Some(false)
-            && let Some(replay) = self.pending_realtime_transcript_replay.get_mut(&thread_id)
-        {
-            replay.assistant_output.deltas_only |= replay.assistant_output.open;
-            replay.assistant_output.open = false;
-            if let Some(partial) = replay
-                .records
-                .iter_mut()
-                .rev()
-                .find(|record| record.role == "assistant" && !record.complete)
-            {
-                partial.complete = true;
             }
         }
         let (role, text, complete) = match notification {
@@ -197,29 +168,10 @@ impl BackendThreads {
             return;
         }
         self.note_realtime_replay_thread(thread_id);
-        let replay = self
+        let records = self
             .pending_realtime_transcript_replay
             .entry(thread_id)
             .or_default();
-        if role == "assistant" {
-            if complete {
-                replay.assistant_output.open = false;
-                if replay.assistant_output.deltas_only {
-                    if let Some(partial) = replay
-                        .records
-                        .iter_mut()
-                        .rev()
-                        .find(|record| record.role == "assistant" && !record.complete)
-                    {
-                        partial.complete = true;
-                    }
-                    return;
-                }
-            } else if !text.is_empty() {
-                replay.assistant_output.open = true;
-            }
-        }
-        let records = &mut replay.records;
         if complete {
             if text.trim().is_empty() {
                 if let Some(index) = records
@@ -315,10 +267,7 @@ impl BackendThreads {
             } else {
                 widget.take_realtime_transcript_cells_for_replay()
             };
-            if !cells.records.is_empty()
-                || cells.assistant_output.open
-                || cells.assistant_output.deltas_only
-            {
+            if !cells.is_empty() {
                 self.note_realtime_replay_thread(thread_id);
                 let pending = self
                     .pending_realtime_transcript_replay
@@ -327,9 +276,8 @@ impl BackendThreads {
                 // Only the active widget produces these cells; reattachment consumes them
                 // before another widget for this thread can become active.
                 // Up to 32 accepted cells plus one partial for each speaker.
-                debug_assert!(pending.records.len() + cells.records.len() <= 34);
-                pending.records.extend(cells.records);
-                pending.assistant_output = cells.assistant_output;
+                debug_assert!(pending.len() + cells.len() <= 34);
+                pending.extend(cells);
             }
         }
         for (thread_id, turn_id, item) in widget.take_undelivered_realtime_speech_for_replay() {
@@ -381,7 +329,7 @@ impl App {
             .pending_realtime_transcript_replay
             .remove(&thread_id)
         {
-            cells.records.retain(|record| {
+            cells.retain(|record| {
                 if !record.complete {
                     return true;
                 }
@@ -394,7 +342,7 @@ impl App {
                 }
                 true
             });
-            for record in &cells.records {
+            for record in &cells {
                 if record.complete && record.role == "assistant" {
                     *retained_assistant_captions
                         .entry(normalized_replay_text(&record.text))

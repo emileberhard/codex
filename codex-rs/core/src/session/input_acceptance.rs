@@ -640,7 +640,7 @@ impl Session {
             .await
             .live_inputs
             .contains(client_id)
-            || self.state.lock().await.shutting_down
+            || self.turn_starts_closed()
         {
             return Ok(None);
         }

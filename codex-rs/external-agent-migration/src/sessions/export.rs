@@ -138,6 +138,7 @@ pub(super) fn rollout_items_from_messages(messages: Vec<ConversationMessage>) ->
                 items.push(RolloutItem::EventMsg(EventMsg::AgentMessage(
                     AgentMessageEvent {
                         source_item: None,
+                        file_environment: None,
                         moderation: None,
                         message: message.text.clone(),
                         phase: None,
@@ -163,6 +164,7 @@ pub(super) fn rollout_items_from_messages(messages: Vec<ConversationMessage>) ->
 fn external_session_imported_marker_item() -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
         source_item: None,
+        file_environment: None,
         moderation: None,
         message: EXTERNAL_SESSION_IMPORTED_MARKER.to_string(),
         phase: None,
@@ -269,6 +271,7 @@ mod tests {
         assert_eq!(
             turns[1].item_payloads().next_back(),
             Some(&ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 moderation: None,
                 id: "item-4".into(),
                 text: EXTERNAL_SESSION_IMPORTED_MARKER.into(),
@@ -304,6 +307,7 @@ mod tests {
         assert_eq!(
             turns[0].item_payloads().next_back(),
             Some(&ThreadItemPayload::AgentMessage {
+                file_environment: None,
                 moderation: None,
                 id: "item-3".into(),
                 text: EXTERNAL_SESSION_IMPORTED_MARKER.into(),

@@ -140,6 +140,7 @@ mod tests {
 
     fn message(text: &str, source_item: Option<LegacyItemSource>) -> RolloutItem {
         RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
+            file_environment: None,
             source_item,
             message: text.into(),
             phase: None,

@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Voice delegation routes completed answers without exposing private protocol text.
 
 use super::*;
@@ -24,7 +23,7 @@ async fn closing_voice_before_turn_completion_restores_the_delegated_answer_once
     complete_item(&mut chat, thread_id, turn_id, answer.clone());
     assert!(events.try_recv().is_err());
 
-    chat.on_realtime_conversation_closed(/*reason*/ None, false);
+    chat.on_realtime_conversation_closed(/*reason*/ None);
     finish_turn(
         &mut chat,
         thread_id,
@@ -182,6 +181,7 @@ async fn delegated_async_question_stays_local_and_expires_when_its_turn_ends() {
         user_item("<realtime_delegation><input>choose</input></realtime_delegation>"),
     );
     let answer = ThreadItemPayload::AgentMessage {
+        file_environment: None,
         moderation: None,
         id: "question-answer".into(),
         text: "Which option?".into(),

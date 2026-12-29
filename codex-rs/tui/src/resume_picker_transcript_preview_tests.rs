@@ -19,10 +19,12 @@ use codex_app_server_protocol::UserInput;
 use codex_protocol::protocol::AgentMessageEvent;
 use codex_protocol::protocol::ThreadRolledBackEvent;
 use codex_protocol::protocol::UserMessageEvent;
+use codex_protocol::user_input::TextElement;
 use codex_rollout::CompactedItem;
 use codex_rollout::RolloutLine;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
+use std::sync::Arc;
 use tempfile::tempdir;
 
 fn preview_line(speaker: TranscriptPreviewSpeaker, text: &str) -> TranscriptPreviewLine {
@@ -43,6 +45,7 @@ fn rollout_user_message(text: &str) -> RolloutItem {
 fn rollout_agent_message(text: &str) -> RolloutItem {
     RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
         source_item: None,
+        file_environment: None,
         moderation: None,
         message: text.to_string(),
         phase: None,
@@ -277,6 +280,7 @@ fn legacy_transcript_preview_falls_back_when_scan_budget_is_exhausted() {
 #[test]
 fn transcript_preview_reverse_scan_stops_before_older_items() {
     let newest = ThreadItemPayload::AgentMessage {
+        file_environment: None,
         moderation: None,
         id: String::from("final"),
         text: String::from("one\ntwo\nthree\nfour\nfive\nsix"),
@@ -365,14 +369,17 @@ async fn transcript_preview_for_history_mode(
     let thread_id = ThreadId::from_string(&started.thread.id).expect("thread id");
     for index in 0..=invisible_newer_turns {
         let input = if index == 0 {
+            let link = "[@sample](plugin://sample@test)";
             UserInput::Text {
-                text: String::from("recent user"),
-                text_elements: Vec::new(),
+                text: format!("{link} recent user"),
+                text_elements: vec![
+                    TextElement::new((0..link.len()).into(), Some("@sample".into())).into(),
+                ],
             }
         } else {
             UserInput::Image {
                 image: ImageReference::Inline {
-                    url: String::from(
+                    url: Arc::from(
                         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
                     ),
                 },
@@ -414,6 +421,7 @@ async fn transcript_preview_for_history_mode(
                 request_id: RequestId::String(String::from("preview-items-list")),
                 params: ThreadItemsListParams {
                     thread_id: thread_id.to_string(),
+                    defer_images: false,
                     turn_id: None,
                     cursor: None,
                     limit: Some(TRANSCRIPT_PREVIEW_ITEMS_PAGE_SIZE),
@@ -453,7 +461,7 @@ async fn transcript_preview_preserves_legacy_and_paginated_output() {
     assert_eq!(
         paginated,
         vec![
-            preview_line(TranscriptPreviewSpeaker::User, "recent user"),
+            preview_line(TranscriptPreviewSpeaker::User, "@sample recent user"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "commentary one"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "commentary two"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "final one"),
@@ -474,7 +482,7 @@ async fn paginated_transcript_preview_pages_past_old_item_budget() {
     assert_eq!(
         lines,
         vec![
-            preview_line(TranscriptPreviewSpeaker::User, "recent user"),
+            preview_line(TranscriptPreviewSpeaker::User, "@sample recent user"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "commentary one"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "commentary two"),
             preview_line(TranscriptPreviewSpeaker::Assistant, "final one"),

@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Backtracking and detailed transcript event routing.
 //!
 //! This file owns backtrack mode (Esc/Enter navigation in the transcript overlay) and also
@@ -33,6 +34,7 @@ use crate::app_event::AppEvent;
 use crate::app_server_session::AppServerSession;
 use crate::bottom_pane::LocalImageAttachment;
 use crate::chatwidget::ChatWidget;
+use crate::chatwidget::MentionProjection;
 use crate::chatwidget::UserMessage;
 use crate::chatwidget::recalled_mentions;
 use crate::history_cell::SessionInfoCell;
@@ -433,9 +435,17 @@ impl App {
             );
             let thread_view = self.thread_views.current();
             let active_key = thread_view.chat_widget.active_cell_transcript_key();
+            // Input can arrive before a resize notification. Only batch scrolls against
+            // the last painted viewport if the terminal still has the same dimensions.
+            let size = tui.prepare_draw_size()?;
+            if size == tui.terminal.last_known_screen_size
+                && t.can_scroll_without_refresh(&event, active_key)
+            {
+                t.handle_event(tui, event)?;
+                return Ok(());
+            }
             let chat_widget = &thread_view.chat_widget;
             let detailed = t.is_detailed();
-            let size = tui.prepare_draw_size()?;
             t.sync_search_live_tail(size.width.max(/*other*/ 1), active_key, |width| {
                 chat_widget.active_cell_transcript_hyperlink_lines(width)
             });
@@ -612,6 +622,7 @@ pub(crate) fn loaded_prompt_boundaries(turns: &[Turn]) -> Vec<(String, Option<St
 /// A turn can contain multiple user messages when it was steered. Only its initial prompt can be
 /// reopened independently because app-server cannot revert in the middle of a turn.
 pub(crate) fn backtrack_revert_before_turn_id(
+    projection: MentionProjection,
     turns: &mut Vec<Turn>,
     loaded: &[(String, Option<String>)],
     nth_user_message: usize,
@@ -686,6 +697,8 @@ pub(crate) fn backtrack_revert_before_turn_id(
                 continue;
             }
 
+            let annotated = projection.annotate(content);
+            let content = annotated.as_deref().unwrap_or(content);
             let display = ChatWidget::user_message_display_from_inputs(content);
             if hidden_nested_review_turn {
                 continue;
@@ -721,6 +734,10 @@ pub(crate) fn backtrack_revert_before_turn_id(
                 bail!("the selected transcript prompt no longer matches the persisted thread");
             }
             (prompt.mention_bindings, prompt.text_elements) = recalled_mentions(content);
+            // Match the original transcript first. Only the editable copy gets quote framing.
+            if let Some(text) = display.editable_reply_text() {
+                prompt.text = text;
+            }
 
             let before_turn_id = turn.id.clone();
             turns.truncate(turn_index);
@@ -919,6 +936,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns.clone(),
                 &[],
                 /*nth_user_message*/ 0,
@@ -929,6 +947,7 @@ mod tests {
         );
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 1,
@@ -948,6 +967,7 @@ mod tests {
         )];
 
         let error = backtrack_revert_before_turn_id(
+            MentionProjection::Unchanged,
             &mut turns,
             &[],
             /*nth_user_message*/ 1,
@@ -993,6 +1013,7 @@ mod tests {
         let loaded = loaded_prompt_boundaries(&snapshot);
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &loaded,
                 /*nth_user_message*/ 0,
@@ -1016,6 +1037,7 @@ mod tests {
             Some(turns[0].items[1].id().to_string()),
         );
         let error = backtrack_revert_before_turn_id(
+            MentionProjection::Unchanged,
             &mut turns,
             &[start_item],
             /*nth_user_message*/ 0,
@@ -1038,6 +1060,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 0,
@@ -1049,6 +1072,7 @@ mod tests {
         );
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 1,
@@ -1066,6 +1090,7 @@ mod tests {
         )];
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut completed_turns,
                 &[],
                 /*nth_user_message*/ 0,
@@ -1105,6 +1130,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns.clone(),
                 &[],
                 /*nth_user_message*/ 1,
@@ -1120,6 +1146,7 @@ mod tests {
         );
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[start_item],
                 /*nth_user_message*/ 1,
@@ -1192,6 +1219,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 0,
@@ -1199,6 +1227,65 @@ mod tests {
             )
             .expect("the visible prompt after a nested review should resolve"),
             "turn-2".to_string()
+        );
+    }
+
+    #[test]
+    fn backtrack_matches_the_display_before_restoring_a_question_for_editing() {
+        let mut selected = turn("t", TurnStatus::Completed, /*user_messages*/ 1);
+        let ThreadItemPayload::UserMessage { content, .. } = &mut selected.items[0].payload else {
+            unreachable!()
+        };
+        *content = vec![UserInput::Text {
+            text: r#"<send_user_message_question_reply>{"questionItemId":"a","question":"Use $prompt?","answer":"No, use $other"}</send_user_message_question_reply>"#.into(),
+            text_elements: Vec::new(),
+        }];
+        let mut visible = prompt("> Use $prompt?\n\nNo, use $other");
+        backtrack_revert_before_turn_id(
+            MentionProjection::Unchanged,
+            &mut vec![selected],
+            &[],
+            /*nth_user_message*/ 0,
+            &mut visible,
+        )
+        .unwrap();
+        assert_eq!(visible.text, "> Re: Use $prompt?\n\nNo, use $other");
+        let mentions = codex_skills::extract_tool_mentions(&visible.text);
+        assert_eq!(mentions.plain_names().collect::<Vec<_>>(), ["other"]);
+    }
+
+    #[test]
+    fn cloud_backtrack_restores_an_unannotated_desktop_plugin() {
+        let mut selected = turn("t", TurnStatus::Completed, /*user_messages*/ 1);
+        let ThreadItemPayload::UserMessage { content, .. } = &mut selected.items[0].payload else {
+            unreachable!()
+        };
+        *content = vec![UserInput::Text {
+            text: "[@Team Site](plugin://sites@custom)".into(),
+            text_elements: Vec::new(),
+        }];
+        let mut visible = prompt("@Team Site");
+        visible.text_elements = vec![codex_protocol::user_input::TextElement::new(
+            (0..visible.text.len()).into(),
+            Some(visible.text.clone()),
+        )];
+        backtrack_revert_before_turn_id(
+            MentionProjection::Cloud {
+                plugins_enabled: true,
+            },
+            &mut vec![selected],
+            &[],
+            /*nth_user_message*/ 0,
+            &mut visible,
+        )
+        .unwrap();
+        assert_eq!(
+            visible.mention_bindings,
+            vec![MentionBinding {
+                sigil: '@',
+                mention: "Team Site".into(),
+                path: "plugin://sites@custom".into(),
+            }]
         );
     }
 
@@ -1236,6 +1323,7 @@ mod tests {
 
         assert_eq!(
             backtrack_revert_before_turn_id(
+                MentionProjection::Unchanged,
                 &mut turns,
                 &[],
                 /*nth_user_message*/ 1,

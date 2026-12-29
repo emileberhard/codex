@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Bound decoded audio at a context-window boundary. Sampling installs its
 //! replacement through the normal compaction checkpoint and replay path.
 

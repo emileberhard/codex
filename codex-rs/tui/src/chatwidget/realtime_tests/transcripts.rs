@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Partial and completed captions stay ordered and bounded through voice shutdown.
 
 use super::*;
@@ -232,7 +231,7 @@ async fn unexpected_voice_close_preserves_partial_transcripts_once() {
         activate_voice(&mut chat);
         chat.on_realtime_transcript_delta(role.to_string(), text.to_string());
 
-        chat.on_realtime_conversation_closed(/*reason*/ None, false);
+        chat.on_realtime_conversation_closed(/*reason*/ None);
         chat.on_realtime_transcript_done(role.to_string(), text.to_string());
 
         let mut appearances = 0;
@@ -260,7 +259,7 @@ async fn interleaved_partial_transcripts_survive_voice_close() {
     activate_voice(&mut chat);
     seed_interleaved_partials(&mut chat);
 
-    chat.on_realtime_conversation_closed(/*reason*/ None, false);
+    chat.on_realtime_conversation_closed(/*reason*/ None);
     chat.on_realtime_transcript_done("user".into(), "Correction".into());
     chat.on_realtime_transcript_done("assistant".into(), "First answer".into());
 
@@ -291,18 +290,13 @@ async fn interleaved_partials_transfer_once_on_thread_switch() {
 
     let cells = chat.take_realtime_transcript_cells_for_replay();
     let rendered = cells
-        .records
         .iter()
         .map(|record| record.text.as_str())
         .collect::<String>();
-    assert_eq!(cells.records.len(), 2);
+    assert_eq!(cells.len(), 2);
     assert_eq!(rendered.matches("Correction").count(), 1);
     assert_eq!(rendered.matches("First answer").count(), 1);
-    assert!(
-        chat.take_realtime_transcript_cells_for_replay()
-            .records
-            .is_empty()
-    );
+    assert!(chat.take_realtime_transcript_cells_for_replay().is_empty());
 }
 
 #[tokio::test]
@@ -312,7 +306,7 @@ async fn intentional_stop_preserves_both_interleaved_partials_once() {
     seed_interleaved_partials(&mut chat);
 
     chat.stop_realtime_conversation();
-    chat.on_realtime_conversation_closed(/*reason*/ None, false);
+    chat.on_realtime_conversation_closed(/*reason*/ None);
 
     commit_realtime_history_events(&mut chat, &mut events);
     let rendered = std::iter::from_fn(|| events.try_recv().ok())
@@ -341,7 +335,7 @@ async fn stopping_voice_keeps_the_complete_late_final_caption() {
     chat.realtime_conversation.phase = RealtimeConversationPhase::Stopping;
     chat.on_realtime_transcript_delta("assistant".into(), "and last".into());
     chat.on_realtime_transcript_done("assistant".into(), "First and last".into());
-    chat.on_realtime_conversation_closed(Some("requested".into()), false);
+    chat.on_realtime_conversation_closed(Some("requested".into()));
 
     commit_realtime_history_events(&mut chat, &mut events);
     let rendered = std::iter::from_fn(|| events.try_recv().ok())
@@ -401,7 +395,6 @@ async fn direct_reset_preserves_both_partial_speakers_for_replay() {
     let records = chat.take_realtime_transcript_cells_for_replay();
     assert_eq!(
         records
-            .records
             .into_iter()
             .map(|record| (record.role, record.text))
             .collect::<Vec<_>>(),
@@ -447,7 +440,7 @@ async fn stopping_voice_preserves_the_live_transcript_once() {
             );
         }
         chat.on_realtime_transcript_done("assistant".to_string(), "Answer in progress".to_string());
-        chat.on_realtime_conversation_closed(/*reason*/ None, false);
+        chat.on_realtime_conversation_closed(/*reason*/ None);
         chat.stop_realtime_conversation();
 
         assert_eq!(
@@ -546,15 +539,8 @@ async fn transcript_handoff_moves_deferred_repeats_and_partial_once() {
     );
 
     let cells = chat.take_realtime_transcript_cells_for_replay();
-    assert_eq!(
-        cells.records.len(),
-        super::super::MAX_PENDING_TRANSCRIPT_CELLS + 1
-    );
-    assert!(
-        chat.take_realtime_transcript_cells_for_replay()
-            .records
-            .is_empty()
-    );
+    assert_eq!(cells.len(), super::super::MAX_PENDING_TRANSCRIPT_CELLS + 1);
+    assert!(chat.take_realtime_transcript_cells_for_replay().is_empty());
     chat.restore_realtime_transcript_cells(cells);
     chat.finalize_completed_assistant_message("ordinary stream", /*phase*/ None);
     chat.note_stream_consolidation_completed();
@@ -603,16 +589,13 @@ async fn dropped_deferred_captions_do_not_return_on_thread_replacement() {
         super::super::MAX_PENDING_TRANSCRIPT_CELLS
     );
     let records = chat.take_realtime_transcript_cells_for_replay();
+    assert_eq!(records.len(), super::super::MAX_PENDING_TRANSCRIPT_CELLS);
     assert_eq!(
-        records.records.len(),
-        super::super::MAX_PENDING_TRANSCRIPT_CELLS
-    );
-    assert_eq!(
-        records.records.front().map(|record| record.text.as_str()),
+        records.front().map(|record| record.text.as_str()),
         Some("caption 2")
     );
     assert_eq!(
-        records.records.back().map(|record| record.text.as_str()),
+        records.back().map(|record| record.text.as_str()),
         Some("caption 33")
     );
 }

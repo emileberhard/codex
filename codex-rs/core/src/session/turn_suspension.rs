@@ -1,7 +1,10 @@
 // Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use super::handlers;
+use super::input_queue::PendingInputInFlight;
 use super::session::Session;
-use super::turn::run_hooks_and_record_input_entries;
+use super::turn_recording::Recording;
+use super::turn_recording::run_hooks_and_record_input_entries;
+use crate::state::RunningTask;
 use crate::state::TaskKind;
 use crate::thread_manager::AgentTreeShutdownFailure;
 use codex_protocol::error::CodexErr;
@@ -20,12 +23,30 @@ pub(super) async fn suspend_turn_and_shutdown(
     submission_id: String,
     expected_turn_id: &str,
 ) -> CodexResult<SuspendTurnOutcome> {
-    {
+    let runtime = &session.services.local_agent_runtime;
+    // Only the hosted root can defer. Tree suspension already fenced its members.
+    let hosted_root = |task: &RunningTask| {
+        task.turn_context.config.multi_agent_v2.disable_native_tools
+            && runtime.suspension_root().is_none()
+    };
+    let ready = |task: &RunningTask| {
+        if !hosted_root(task) {
+            return task.kind == TaskKind::Regular;
+        }
+        // A graceful handoff must also preserve mail the sampler took off the queue.
+        task.is_recovery_candidate()
+            && task
+                .turn_context
+                .extension_data
+                .get::<PendingInputInFlight>()
+                .is_none()
+    };
+    let hosted_context = {
         let active = session.active_turn.lock().await;
         let Some(task) = active.as_ref().and_then(|turn| turn.task.as_ref()) else {
             return Ok(SuspendTurnOutcome::NotActive);
         };
-        if task.kind != TaskKind::Regular {
+        if !ready(task) {
             return Ok(SuspendTurnOutcome::UnsupportedTask);
         }
         if task.turn_context.sub_id != expected_turn_id {
@@ -33,7 +54,8 @@ pub(super) async fn suspend_turn_and_shutdown(
                 actual_turn_id: task.turn_context.sub_id.clone(),
             });
         }
-    }
+        hosted_root(task).then(|| Arc::clone(&task.turn_context))
+    };
 
     // The process-wide restart fence prevents new descendants. Refuse a parent
     // until every currently active child has been suspended leaf-first.
@@ -75,7 +97,11 @@ pub(super) async fn suspend_turn_and_shutdown(
         let Some(task) = active_turn.task.as_ref() else {
             return Ok(SuspendTurnOutcome::NotActive);
         };
-        if task.kind != TaskKind::Regular {
+        if !ready(task)
+            || hosted_context
+                .as_ref()
+                .is_some_and(|context| !Arc::ptr_eq(&task.turn_context, context))
+        {
             return Ok(SuspendTurnOutcome::UnsupportedTask);
         }
         if task.turn_context.sub_id != expected_turn_id {
@@ -83,9 +109,13 @@ pub(super) async fn suspend_turn_and_shutdown(
                 actual_turn_id: task.turn_context.sub_id.clone(),
             });
         }
-        active.take().ok_or_else(|| {
-            CodexErr::Fatal("accepted turn suspension had no running turn".to_string())
-        })?
+        let turn = active.take().ok_or_else(|| {
+            CodexErr::Fatal("accepted root turn suspension had no running turn".to_string())
+        })?;
+        // A late reply can wake an idle root while we save the suspended prompt.
+        // Close admission before anyone can observe the empty slot.
+        session.shutting_down.cancel();
+        turn
     };
 
     let task = turn.task.take().ok_or_else(|| {
@@ -136,7 +166,7 @@ pub(super) async fn suspend_turn_and_shutdown(
         &task.turn_context.capture_current_model_info(),
         /*initial_input*/ None,
         &pending_input,
-        PersistContext::Standard,
+        Recording::Live(PersistContext::Standard),
     )
     .await?;
     session.input_queue.clear_pending(&turn).await;

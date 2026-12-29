@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 #![cfg(test)]
 
 use super::*;
@@ -30,7 +31,7 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
         file_id: "file_audio".into(),
     };
     let inline = ImageReference::Inline {
-        image_url: data_url_from_bytes("image/png", TINY_PNG_BYTES),
+        image_url: Arc::from(data_url_from_bytes("image/png", TINY_PNG_BYTES)),
     };
     let inputs = vec![
         UserInput::Text {
@@ -99,12 +100,23 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
     );
 
     // Filtering a turn changes both label numbers and which UI positions own images.
-    let (subset, positions) =
+    let (subset, mapping) =
         ResolvedUserInput::into_message(&restored[6..8], LocalImagePreparation::Defer);
     let ResponseInputItem::Message { content, .. } = subset else {
         panic!("expected a user message");
     };
-    assert_eq!(positions, HashMap::from([(1, 4)]));
+    assert_eq!(mapping.image_positions, HashMap::from([(1, 4)]));
+    assert_eq!(
+        mapping.sources,
+        [
+            ContentItemMetadata::harness(),
+            ContentItemMetadata::user(),
+            ContentItemMetadata::harness(),
+            ContentItemMetadata::harness(),
+            ContentItemMetadata::user(),
+            ContentItemMetadata::harness(),
+        ]
+    );
     assert_eq!(
         content[0],
         ContentItem::InputText {
@@ -119,16 +131,26 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
     );
 
     for mode in [LocalImagePreparation::Defer, LocalImagePreparation::Process] {
-        let (message, positions) = ResolvedUserInput::into_message(&restored, mode);
+        let (message, mapping) = ResolvedUserInput::into_message(&restored, mode);
         let ResponseInputItem::Message { content, .. } = message else {
             panic!("expected a user message");
         };
-        assert_eq!(positions, HashMap::from([(4, 2), (7, 8), (8, 10)]));
+        assert_eq!(
+            mapping.image_positions,
+            HashMap::from([(4, 2), (7, 8), (8, 10)])
+        );
         assert_eq!(
             content[0],
             ContentItem::InputText {
                 text: "compare".into()
             }
+        );
+        assert_eq!(
+            (mapping.kinds[1].as_str(), &mapping.sources[1]),
+            (
+                "user.image_preparation_error",
+                &ContentItemMetadata::harness()
+            )
         );
         let ContentItem::InputText { text } = &content[1] else {
             panic!("expected a read error");
@@ -173,7 +195,9 @@ fn resolved_media_renders_after_source_files_are_removed() -> Result<()> {
                     text: local_image_open_tag_text_with_path(/*label_number*/ 3, &path)
                 },
                 ContentItem::InputImage {
-                    image: ImageReference::Inline { image_url },
+                    image: ImageReference::Inline {
+                        image_url: Arc::from(image_url),
+                    },
                     detail: Some(ImageDetail::Original)
                 },
                 ContentItem::InputText {

@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Counts retained media tokens and truncates each media part together with its labels.
 
 use super::RetainedImageBudget;

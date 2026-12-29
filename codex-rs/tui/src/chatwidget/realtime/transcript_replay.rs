@@ -1,4 +1,3 @@
-// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Keep retained voice captions before the subsequent agent turn during history replay.
 //!
 //! Anchors are assigned only to completed captions when a new live turn starts. Partial
@@ -6,7 +5,7 @@
 
 use super::ChatWidget;
 use super::MAX_REPLAY_TRANSCRIPT_CELLS;
-use super::RealtimeTranscriptReplay;
+use super::RealtimeTranscriptRecord;
 use std::collections::VecDeque;
 
 impl ChatWidget {
@@ -20,10 +19,9 @@ impl ChatWidget {
 
     pub(crate) fn queue_realtime_transcripts_for_replay(
         &mut self,
-        replay: RealtimeTranscriptReplay,
+        records: VecDeque<RealtimeTranscriptRecord>,
     ) {
-        self.realtime_conversation.assistant_output = replay.assistant_output;
-        self.realtime_conversation.replay_transcripts = Some(replay.records);
+        self.realtime_conversation.replay_transcripts = Some(records);
     }
 
     pub(crate) fn restore_realtime_transcripts_before_turn(&mut self, turn_id: &str) {
@@ -53,10 +51,7 @@ impl ChatWidget {
 
     pub(crate) fn finish_realtime_transcript_replay(&mut self) {
         if let Some(records) = self.realtime_conversation.replay_transcripts.take() {
-            self.restore_realtime_transcript_cells(RealtimeTranscriptReplay {
-                records,
-                assistant_output: self.realtime_conversation.assistant_output,
-            });
+            self.restore_realtime_transcript_cells(records);
         }
     }
 }

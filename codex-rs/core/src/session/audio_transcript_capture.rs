@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Captures host-provided user and tool audio transcripts in durable history metadata.
 //! Resolve new user audio before publication and transcribe only retained tool
 //! recordings. Cancellation stops network work without discarding accepted input.

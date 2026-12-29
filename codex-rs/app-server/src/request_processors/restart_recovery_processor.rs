@@ -118,9 +118,10 @@ impl ThreadRequestProcessor {
                 "restart recovery config only supplies model provider definitions and provider_model_catalog_json, not {key}"
             )));
         }
-        if let Some(turn) = self
+        let ClientResponsePayload::ThreadTurnsList(page) = self
             .thread_turns_list_response_inner(
                 ThreadTurnsListParams {
+                    defer_images: false,
                     thread_id: params.thread_id.clone(),
                     cursor: None,
                     limit: Some(1),
@@ -130,7 +131,15 @@ impl ThreadRequestProcessor {
                 /*experimental_api_enabled*/ false,
             )
             .await?
-            .data
+        else {
+            return Err(internal_error("restart recovery expected a turn page"));
+        };
+        let codex_app_server_protocol::ThreadListRows::Original(turns) = page.data else {
+            return Err(internal_error(
+                "restart recovery requires inline turn items",
+            ));
+        };
+        if let Some(turn) = turns
             .into_iter()
             .map(|turn| turn.turn)
             .find(|turn| turn.id == params.turn_id)

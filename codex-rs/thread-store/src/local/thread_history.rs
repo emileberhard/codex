@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use codex_app_server_protocol::ThreadHistoryChangeSet;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use codex_protocol::models::MessagePhase;
@@ -14,6 +15,7 @@ use super::LocalThreadStore;
 use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
 
+mod images;
 mod page_segments;
 mod read;
 mod realtime;
@@ -23,11 +25,13 @@ mod segment_paging;
 mod turn_lookup;
 pub(super) mod turn_sources;
 
+pub use images::ImageHydration;
 pub(super) use read::latest_turn_completion;
 pub(super) use read::list_items;
 pub(super) use read::list_turns;
 pub(super) use read::materialize_inherited_rollout;
 pub(super) use read::observation_cursors;
+pub(super) use read::read_history_head;
 pub(super) use realtime::list_timeline;
 pub(super) use realtime_stream::has_canonical_realtime_session;
 pub(super) use realtime_stream::list_realtime;
@@ -36,11 +40,12 @@ pub(super) use realtime_stream::load_realtime_session_head;
 pub(super) use search::search_thread_occurrences;
 pub(super) use turn_lookup::find_source_turn;
 pub(super) use turn_lookup::find_visible_turn;
-pub(super) use turn_lookup::first_user_preview;
+pub(super) use turn_lookup::first_message_preview;
 
 #[derive(Default)]
 pub(super) struct TurnReadOptions<'a> {
     pub include_sources: bool,
+    pub images: ImageHydration,
     pub turn_id: Option<&'a str>,
     pub terminal_only: bool,
 }
@@ -198,6 +203,7 @@ WHERE thread_id = ?
         return transaction.rollback().await.map_err(thread_history_error);
     }
 
+    let mut items_changed = false;
     let mut next_ordinal = committed_ordinal;
     let mut legacy_state_json = None;
     for projection in projections {
@@ -220,6 +226,7 @@ WHERE thread_id = ?
                     sqlite_integer(projection.start_byte_offset, "rollout byte offset")?;
                 verified &= projection.verifiable && verified_end == line_start;
                 verified_end = line_end;
+                items_changed |= !projection.changes.changed_items.is_empty();
                 apply_change_set(
                     &mut transaction,
                     thread_id.as_str(),
@@ -306,9 +313,17 @@ INSERT INTO thread_history_projection_state (
     thread_id,
     next_rollout_byte_offset,
     next_rollout_ordinal,
-    legacy_state_json
-) VALUES (?, ?, ?, ?)
+    legacy_state_json,
+    items_revision,
+    items_revision_byte_offset
+) VALUES (?1, ?2, ?3, ?4, hex(randomblob(16)), ?2)
 ON CONFLICT(thread_id) DO UPDATE SET
+    items_revision = CASE
+        WHEN ?5 OR items_revision_byte_offset IS NOT next_rollout_byte_offset
+        THEN excluded.items_revision
+        ELSE items_revision
+    END,
+    items_revision_byte_offset = excluded.next_rollout_byte_offset,
     next_rollout_byte_offset = excluded.next_rollout_byte_offset,
     next_rollout_ordinal = excluded.next_rollout_ordinal,
     legacy_state_json = excluded.legacy_state_json
@@ -318,6 +333,7 @@ ON CONFLICT(thread_id) DO UPDATE SET
     .bind(next_offset)
     .bind(next_ordinal)
     .bind(legacy_state_json)
+    .bind(items_changed)
     .execute(&mut *transaction)
     .await
     .map_err(thread_history_error)?;
@@ -628,21 +644,34 @@ WHERE thread_items.is_complete = 0 OR excluded.is_complete = 1
         // Keep summary item IDs on the turn row so reads do not need to scan every item in the
         // turn.
         match &item.payload {
-            ThreadItemPayload::UserMessage { .. } => {
+            ThreadItemPayload::UserMessage { .. }
+            | ThreadItemPayload::FunctionCallOutput { .. } => {
+                let user = matches!(item.payload, ThreadItemPayload::UserMessage { .. });
+                if !user && !TurnItemsView::is_delivered_prompt(&item.payload) {
+                    continue;
+                }
                 sqlx::query(
                     r#"
 UPDATE thread_turns
-SET first_user_item_id = COALESCE(first_user_item_id, ?), updated_at_ordinal = ?
-WHERE thread_id = ?
-  AND turn_id = ?
+SET first_user_item_id = ?1, updated_at_ordinal = ?2
+WHERE thread_id = ?3
+  AND turn_id = ?4
+  AND first_user_item_id IS NULL
   AND rollout_end_ordinal IS NULL
   AND status = 'inProgress'
+  AND (?5 OR NOT EXISTS (
+    SELECT 1 FROM thread_items
+    WHERE thread_id = ?3 AND turn_id = ?4 AND rollout_ordinal < ?6
+      AND item_type <> 'contextCompaction'
+  ))
                     "#,
                 )
                 .bind(item_id.as_str())
                 .bind(rollout_ordinal)
                 .bind(thread_id)
                 .bind(change.turn_id.as_str())
+                .bind(user)
+                .bind(rollout_ordinal)
                 .execute(&mut **transaction)
                 .await
                 .map_err(thread_history_error)?;
@@ -674,7 +703,6 @@ WHERE thread_id = ?
                 ..
             }
             | ThreadItemPayload::HookPrompt { .. }
-            | ThreadItemPayload::FunctionCallOutput { .. }
             | ThreadItemPayload::Plan { .. }
             | ThreadItemPayload::Reasoning { .. }
             | ThreadItemPayload::CommandExecution { .. }

@@ -148,44 +148,33 @@ impl ObservationItems {
         }
     }
 
-    pub(crate) fn track_changes(
+    pub(crate) fn track_notification(
         &mut self,
-        changes: codex_app_server_protocol::ThreadHistoryChangeSet,
+        notification: &codex_app_server_protocol::ServerNotification,
     ) {
+        use codex_app_server_protocol::ServerNotification;
         if !self.ephemeral {
             return;
         }
-        for change in changes.changed_items {
-            // Canonical ItemStarted/Completed own these payloads. Their legacy
-            // mirrors can otherwise replace a multi-part item with one part.
-            if matches!(
-                change.item.payload,
-                ThreadItemPayload::AgentMessage { .. }
-                    | ThreadItemPayload::Reasoning { .. }
-                    | ThreadItemPayload::Plan { .. }
-                    | ThreadItemPayload::UserMessage { .. }
-            ) {
-                continue;
-            }
-            let started_at_ms = change.item.started_at_ms;
-            let completed_at_ms = change.item.completed_at_ms;
+        let (turn_id, item, complete) = match notification {
+            ServerNotification::ItemStarted(start) => (&start.turn_id, &start.item, false),
+            ServerNotification::ItemCompleted(end) => (&end.turn_id, &end.item, true),
+            _ => return,
+        };
+        if !matches!(
+            item.payload,
+            ThreadItemPayload::AgentMessage { .. }
+                | ThreadItemPayload::Reasoning { .. }
+                | ThreadItemPayload::Plan { .. }
+                | ThreadItemPayload::UserMessage { .. }
+        ) {
             self.retain(
-                change.turn_id,
-                change.item,
-                started_at_ms,
-                completed_at_ms,
-                change.is_complete,
+                turn_id.clone(),
+                item.clone(),
+                item.started_at_ms,
+                item.completed_at_ms,
+                complete,
             );
-        }
-        for turn_id in changes.removed_turn_ids {
-            self.items.retain(|(owner, _), item| {
-                if owner == &turn_id {
-                    self.bytes -= item.bytes;
-                    false
-                } else {
-                    true
-                }
-            });
         }
     }
 

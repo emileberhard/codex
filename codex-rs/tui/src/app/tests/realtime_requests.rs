@@ -51,6 +51,7 @@ fn voice_snapshot_directory_keeps_header_width_for_windows_paths() {
 
 pub(super) fn test_agent_message(id: &str, text: &str) -> ThreadItemPayload {
     ThreadItemPayload::AgentMessage {
+        file_environment: None,
         moderation: None,
         id: id.into(),
         text: text.into(),
@@ -63,9 +64,9 @@ pub(super) fn test_agent_message(id: &str, text: &str) -> ThreadItemPayload {
 
 pub(super) fn test_user_message(id: &str, text: &str) -> ThreadItemPayload {
     ThreadItemPayload::UserMessage {
+        rc_dictation_delivery: None,
         id: id.into(),
         client_id: None,
-        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: text.into(),
             text_elements: Vec::new(),
@@ -442,6 +443,49 @@ async fn shutdown_stops_backend_voice_once_through_app_server() -> Result<()> {
 }
 
 #[tokio::test]
+async fn stalled_sleep_stop_allows_the_app_to_process_the_logical_close() -> Result<()> {
+    let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
+    let (mut server, requests, proxy) = start_recording_realtime_speech_app_server(
+        &app.config,
+        RealtimeRequestBehavior::AcceptSpeechAndStallStop,
+    )
+    .await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let id = ThreadId::new();
+    app.ensure_thread_channel(id);
+    app.bind_thread_view(Some(id));
+    app.configure_test_thread_quiet(id);
+    crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, id);
+    while events.try_recv().is_ok() {}
+    while ops.try_recv().is_ok() {}
+    crate::system_sleep::publish(&app.app_event_tx.system_sleep);
+    Box::pin(app.handle_event(&mut tui, &mut server, events.try_recv()?)).await?;
+    tokio::time::timeout(
+        crate::app::event_dispatch::SHUTDOWN_FIRST_EXIT_TIMEOUT,
+        Box::pin(app.handle_event(&mut tui, &mut server, AppEvent::CodexOp(ops.try_recv()?))),
+    )
+    .await??;
+    assert_eq!(
+        recorded_params(&requests, "thread/realtime/stop"),
+        vec![serde_json::json!({"threadId": id.to_string()})]
+    );
+    assert!(app.chat_widget.waiting_for_sleep_stop());
+    app.handle_thread_event_now(ThreadBufferedEvent::Notification(Box::new(
+        ServerNotification::ThreadRealtimeClosed(
+            codex_app_server_protocol::ThreadRealtimeClosedNotification {
+                provider_closed: None,
+                thread_id: id.to_string(),
+                reason: Some("requested".into()),
+            },
+        ),
+    )));
+    assert!(!app.chat_widget.realtime_conversation_is_running());
+    server.shutdown().await?;
+    proxy.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn stalled_voice_stop_leaves_time_for_shutdown_unsubscribe() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let (mut app_server, requests, proxy) = start_recording_realtime_speech_app_server(
@@ -768,9 +812,9 @@ async fn queued_voice_caption_after_switch_returns_once_to_its_source_thread() {
         source,
         ServerNotification::ThreadRealtimeClosed(
             codex_app_server_protocol::ThreadRealtimeClosedNotification {
+                provider_closed: None,
                 thread_id: source.to_string(),
                 reason: Some("requested".into()),
-                provider_closed: None,
             },
         ),
     )
@@ -884,13 +928,9 @@ async fn replay_reconciles_only_matching_voice_captions_one_for_one() {
         before_turn_id: None,
     })
     .collect();
-    app.threads.pending_realtime_transcript_replay.insert(
-        source,
-        crate::chatwidget::RealtimeTranscriptReplay {
-            records,
-            assistant_output: Default::default(),
-        },
-    );
+    app.threads
+        .pending_realtime_transcript_replay
+        .insert(source, records);
     let voice = Turn {
         id: "voice-turn".into(),
         client_turn_id: None,
@@ -960,18 +1000,16 @@ async fn retained_caption_consumes_only_one_matching_answer_fallback_on_reattach
     app.replace_chat_widget(widget);
     app.threads.pending_realtime_transcript_replay.insert(
         source,
-        crate::chatwidget::RealtimeTranscriptReplay {
-            records: [crate::chatwidget::RealtimeTranscriptRecord {
-                role: "assistant".into(),
-                text: "Same   answer".into(),
-                complete: true,
-                before_turn_id: None,
-            }]
-            .into(),
-            ..Default::default()
-        },
+        [crate::chatwidget::RealtimeTranscriptRecord {
+            role: "assistant".into(),
+            text: "Same   answer".into(),
+            complete: true,
+            before_turn_id: None,
+        }]
+        .into(),
     );
     let answer = |id: &str, text: &str| ThreadItemPayload::AgentMessage {
+        file_environment: None,
         moderation: None,
         id: id.into(),
         text: text.into(),
@@ -1064,27 +1102,24 @@ async fn buffered_voice_items_reconcile_captions_after_thread_switch() {
     app.replace_chat_widget(widget);
     app.threads.pending_realtime_transcript_replay.insert(
         source,
-        crate::chatwidget::RealtimeTranscriptReplay {
-            records: [
-                ("user", "buffered question"),
-                ("assistant", "buffered answer"),
-            ]
-            .into_iter()
-            .map(|(role, text)| crate::chatwidget::RealtimeTranscriptRecord {
-                role: role.to_string(),
-                text: text.to_string(),
-                complete: true,
-                before_turn_id: None,
-            })
-            .collect(),
-            ..Default::default()
-        },
+        [
+            ("user", "buffered question"),
+            ("assistant", "buffered answer"),
+        ]
+        .into_iter()
+        .map(|(role, text)| crate::chatwidget::RealtimeTranscriptRecord {
+            role: role.to_string(),
+            text: text.to_string(),
+            complete: true,
+            before_turn_id: None,
+        })
+        .collect(),
     );
     let items = [
         ThreadItemPayload::UserMessage {
+            rc_dictation_delivery: None,
             id: "user-item".into(),
             client_id: None,
-            rc_dictation_delivery: None,
             content: vec![UserInput::Text {
                 text: "<realtime_delegation><input>buffered question</input></realtime_delegation>"
                     .into(),
@@ -1148,27 +1183,24 @@ async fn unrendered_buffered_items_do_not_consume_retained_captions() {
     app.replace_chat_widget(widget);
     app.threads.pending_realtime_transcript_replay.insert(
         source,
-        crate::chatwidget::RealtimeTranscriptReplay {
-            records: [
-                ("user", "started only"),
-                ("user", "evicted prompt"),
-                ("assistant", "interrupted answer"),
-            ]
-            .into_iter()
-            .map(|(role, text)| crate::chatwidget::RealtimeTranscriptRecord {
-                role: role.to_string(),
-                text: text.to_string(),
-                complete: true,
-                before_turn_id: None,
-            })
-            .collect(),
-            ..Default::default()
-        },
+        [
+            ("user", "started only"),
+            ("user", "evicted prompt"),
+            ("assistant", "interrupted answer"),
+        ]
+        .into_iter()
+        .map(|(role, text)| crate::chatwidget::RealtimeTranscriptRecord {
+            role: role.to_string(),
+            text: text.to_string(),
+            complete: true,
+            before_turn_id: None,
+        })
+        .collect(),
     );
     let user_item = |id: &str, text: &str| ThreadItemPayload::UserMessage {
+        rc_dictation_delivery: None,
         id: id.into(),
         client_id: None,
-        rc_dictation_delivery: None,
         content: vec![UserInput::Text {
             text: format!("<realtime_delegation><input>{text}</input></realtime_delegation>"),
             text_elements: Vec::new(),
@@ -1269,11 +1301,11 @@ async fn switching_after_voice_ends_keeps_the_caption_for_display_and_replay() {
 
     let key = app.thread_view_key(ThreadId::new());
     let (child, _, _, _) = make_chatwidget_manual_with_sender().await;
-    app.insert_attached_widget(key, child);
+    app.insert_attached_widget(key, child, app.task_root);
     app.select_loaded_view(key);
 
     assert_eq!(
-        app.threads.pending_realtime_transcript_replay[&parent].records[0].text,
+        app.threads.pending_realtime_transcript_replay[&parent][0].text,
         "spoken complete"
     );
     let peer = app.view_for_thread_mut(parent).unwrap();
@@ -1622,9 +1654,9 @@ async fn switching_threads_retains_undelivered_voice_answer_after_replay_evictio
         original,
         ServerNotification::ThreadRealtimeClosed(
             codex_app_server_protocol::ThreadRealtimeClosedNotification {
+                provider_closed: None,
                 thread_id: original.to_string(),
                 reason: Some("requested".into()),
-                provider_closed: None,
             },
         ),
     )
@@ -2336,185 +2368,4 @@ async fn microphone_discovery_ignores_another_threads_completion() -> Result<()>
     server.shutdown().await?;
     proxy.await??;
     Ok(())
-}
-
-#[tokio::test]
-async fn provider_error_inactive_replay_absorbs_late_final_and_keeps_new_identical_output() {
-    let (mut app, _events, _ops) = make_test_app_with_channels().await;
-    let thread_id = ThreadId::new();
-    for notification in [
-        ServerNotification::ThreadRealtimeTranscriptDelta(
-            codex_app_server_protocol::ThreadRealtimeTranscriptDeltaNotification {
-                thread_id: thread_id.to_string(),
-                role: "assistant".into(),
-                delta: "Hello".into(),
-            },
-        ),
-        ServerNotification::ThreadRealtimeError(
-            codex_app_server_protocol::ThreadRealtimeErrorNotification {
-                thread_id: thread_id.to_string(),
-                message: "invalid request".into(),
-                terminal: Some(false),
-                provider_error: None,
-            },
-        ),
-        ServerNotification::ThreadRealtimeTranscriptDone(
-            codex_app_server_protocol::ThreadRealtimeTranscriptDoneNotification {
-                thread_id: thread_id.to_string(),
-                role: "assistant".into(),
-                text: "a different final".into(),
-            },
-        ),
-        ServerNotification::ThreadRealtimeTranscriptDelta(
-            codex_app_server_protocol::ThreadRealtimeTranscriptDeltaNotification {
-                thread_id: thread_id.to_string(),
-                role: "assistant".into(),
-                delta: "Hello".into(),
-            },
-        ),
-        ServerNotification::ThreadRealtimeTranscriptDone(
-            codex_app_server_protocol::ThreadRealtimeTranscriptDoneNotification {
-                thread_id: thread_id.to_string(),
-                role: "assistant".into(),
-                text: "Hello".into(),
-            },
-        ),
-    ] {
-        app.threads
-            .retain_inactive_realtime_transcript(thread_id, &notification);
-    }
-    let records = &app.threads.pending_realtime_transcript_replay[&thread_id].records;
-    assert_eq!(records.len(), 2);
-    assert!(
-        records
-            .iter()
-            .all(|record| record.text == "Hello" && record.complete)
-    );
-}
-
-#[tokio::test]
-async fn provider_error_inactive_policy_survives_record_eviction_and_fresh_start() {
-    use codex_app_server_protocol::ThreadRealtimeTranscriptDeltaNotification;
-    use codex_app_server_protocol::ThreadRealtimeTranscriptDoneNotification;
-    let (mut app, _, _) = make_test_app_with_channels().await;
-    let thread_id = ThreadId::new();
-    let delta = |text: &str| {
-        ServerNotification::ThreadRealtimeTranscriptDelta(
-            ThreadRealtimeTranscriptDeltaNotification {
-                thread_id: thread_id.to_string(),
-                role: "assistant".into(),
-                delta: text.into(),
-            },
-        )
-    };
-    let done = |text: &str| {
-        ServerNotification::ThreadRealtimeTranscriptDone(ThreadRealtimeTranscriptDoneNotification {
-            thread_id: thread_id.to_string(),
-            role: "assistant".into(),
-            text: text.into(),
-        })
-    };
-    app.threads
-        .retain_inactive_realtime_transcript(thread_id, &delta("old"));
-    app.threads
-        .pending_realtime_transcript_replay
-        .get_mut(&thread_id)
-        .unwrap()
-        .records
-        .clear();
-    app.threads.retain_inactive_realtime_transcript(
-        thread_id,
-        &ServerNotification::ThreadRealtimeError(
-            codex_app_server_protocol::ThreadRealtimeErrorNotification {
-                thread_id: thread_id.to_string(),
-                message: "invalid request".into(),
-                terminal: Some(false),
-                provider_error: None,
-            },
-        ),
-    );
-    app.threads
-        .retain_inactive_realtime_transcript(thread_id, &delta("new"));
-    app.threads
-        .retain_inactive_realtime_transcript(thread_id, &done("old"));
-    app.threads
-        .retain_inactive_realtime_transcript(thread_id, &done("new"));
-    let records = &app.threads.pending_realtime_transcript_replay[&thread_id].records;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].text, "new");
-    assert!(records[0].complete);
-    for _ in 0..35 {
-        app.threads
-            .retain_inactive_realtime_transcript(thread_id, &delta("new"));
-        app.threads
-            .retain_inactive_realtime_transcript(thread_id, &done("uncorrelated final"));
-    }
-    app.threads
-        .retain_inactive_realtime_transcript(thread_id, &delta("old session partial"));
-    app.threads.retain_inactive_realtime_transcript(
-        thread_id,
-        &ServerNotification::ThreadRealtimeStarted(
-            codex_app_server_protocol::ThreadRealtimeStartedNotification {
-                thread_id: thread_id.to_string(),
-                realtime_session_id: Some("reused-logical-id".into()),
-                version: codex_protocol::protocol::RealtimeConversationVersion::V3,
-            },
-        ),
-    );
-    app.threads
-        .retain_inactive_realtime_transcript(thread_id, &delta("fresh delta"));
-    app.threads
-        .retain_inactive_realtime_transcript(thread_id, &done("fresh delta"));
-    let records = &app.threads.pending_realtime_transcript_replay[&thread_id].records;
-    assert_eq!(records[records.len() - 2].text, "old session partial");
-    assert_eq!(records[records.len() - 1].text, "fresh delta");
-    app.threads
-        .retain_inactive_realtime_transcript(thread_id, &delta("interrupted again"));
-    app.threads.retain_inactive_realtime_transcript(
-        thread_id,
-        &ServerNotification::ThreadRealtimeError(
-            codex_app_server_protocol::ThreadRealtimeErrorNotification {
-                thread_id: thread_id.to_string(),
-                message: "invalid request".into(),
-                terminal: Some(false),
-                provider_error: None,
-            },
-        ),
-    );
-    let mut replay = app
-        .threads
-        .pending_realtime_transcript_replay
-        .remove(&thread_id)
-        .unwrap();
-    replay.records.clear();
-    app.chat_widget
-        .queue_realtime_transcripts_for_replay(replay);
-    app.chat_widget.finish_realtime_transcript_replay();
-    app.chat_widget
-        .handle_server_notification(done("unavailable final-only output"), None);
-    assert!(
-        app.chat_widget
-            .realtime_transcript_cells_for_replay()
-            .records
-            .is_empty()
-    );
-    app.chat_widget.handle_server_notification(
-        ServerNotification::ThreadRealtimeStarted(
-            codex_app_server_protocol::ThreadRealtimeStartedNotification {
-                thread_id: thread_id.to_string(),
-                realtime_session_id: Some("reused-logical-id".into()),
-                version: codex_protocol::protocol::RealtimeConversationVersion::V3,
-            },
-        ),
-        None,
-    );
-    app.chat_widget
-        .handle_server_notification(done("fresh final-only output"), None);
-    assert_eq!(
-        app.chat_widget
-            .realtime_transcript_cells_for_replay()
-            .records[0]
-            .text,
-        "fresh final-only output"
-    );
 }

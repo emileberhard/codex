@@ -55,6 +55,14 @@ suspension preserves exact restart authority instead of turning interruption int
 `daemon/toolContext` resolves current local tool descendants from PID and process
 birth identity, without treating provider environment variables as authority.
 
+Local thread lists retain the recorded thread source through both SQLite
+and rollout conversion. The shared server uses upstream live projection for
+active turns and keeps the bounded observer checkpoint for passive clients.
+The interactive terminal uses upstream realtime replay. The fork still needs
+exact restart validation and leaf-first suspension, frozen history cursors,
+durable unloaded mail, selected service tiers, and provider-specific catalogs
+until upstream provides those semantics to existing clients.
+
 Paginated reads project the current rollout before paging and materialize imported
 ancestor prefixes when the pager reaches them. Pages satisfied by newer segments
 remain available without opening unrelated ancestors. Turn metadata counts only
@@ -81,18 +89,22 @@ prompts as model instructions. Snapshots reflect the file-link guidance, includi
 the switch to an explicit catalog on resume, and the placement of checkpointed
 mail before the next environment update.
 
-- `.gitignore.license`
 - `.gitignore`
+- `.gitignore.license`
 - `AGENTS.md`
-- `MODULE.bazel.lock.license`
 - `MODULE.bazel.lock`
+- `MODULE.bazel.lock.license`
 - `README.md`
 - `THIRD_PARTY_NOTICES.md`
-- `codex-rs/Cargo.lock.license`
 - `codex-rs/Cargo.lock`
+- `codex-rs/Cargo.lock.license`
 - `codex-rs/Cargo.toml`
 - `codex-rs/analytics/src/client_tests.rs`
 - `codex-rs/analytics/src/tests/suite/reducer_ordering_tests.rs`
+- `codex-rs/app-server-client/src/cloud_backend/events.rs`
+- `codex-rs/app-server-client/src/cloud_backend/events_tests.rs`
+- `codex-rs/app-server-client/src/cloud_backend/realtime_closes.rs`
+- `codex-rs/app-server-client/src/cloud_backend/realtime_closes_tests.rs`
 - `codex-rs/app-server-client/src/cloud_backend/requests.rs`
 - `codex-rs/app-server-daemon/Cargo.toml`
 - `codex-rs/app-server-daemon/README.md`
@@ -105,6 +117,7 @@ mail before the next environment update.
 - `codex-rs/app-server-protocol/schema/json/ServerNotification.json`
 - `codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json`
 - `codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json`
+- `codex-rs/app-server-protocol/schema/json/v1/InitializeResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ItemCompletedNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ItemStartedNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ReviewStartResponse.json`
@@ -125,14 +138,20 @@ mail before the next environment update.
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadTurnsListResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadUnarchiveResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/TurnCompletedNotification.json`
+- `codex-rs/app-server-protocol/schema/json/v2/TurnStartParams.json`
 - `codex-rs/app-server-protocol/schema/json/v2/TurnStartResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/TurnStartedNotification.json`
-- `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst.license`
+- `codex-rs/app-server-protocol/schema/json/v2/TurnSteerParams.json`
 - `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst`
-- `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst.license`
+- `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst.license`
 - `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst`
+- `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst.license`
 - `codex-rs/app-server-protocol/schema/typescript/ClientRequest.ts`
+- `codex-rs/app-server-protocol/schema/typescript/InitializeResponse.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/DaemonToolContext.ts`
+- `codex-rs/app-server-protocol/schema/typescript/v2/DictationAudio.ts`
+- `codex-rs/app-server-protocol/schema/typescript/v2/DictationDelivery.ts`
+- `codex-rs/app-server-protocol/schema/typescript/v2/DictationDeliveryMode.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/InputAcceptanceFact.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ItemCompletedNotification.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ItemStartedNotification.ts`
@@ -154,13 +173,17 @@ mail before the next environment update.
 - `codex-rs/app-server-protocol/schema/typescript/v2/ThreadRealtimeHandoffOwner.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ThreadRealtimeProviderError.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ThreadRestartSuspendOutcome.ts`
+- `codex-rs/app-server-protocol/schema/typescript/v2/UserInput.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/index.ts`
 - `codex-rs/app-server-protocol/src/protocol/common.rs`
 - `codex-rs/app-server-protocol/src/protocol/legacy_thread_history_projection.rs`
+- `codex-rs/app-server-protocol/src/protocol/live_thread_projection.rs`
+- `codex-rs/app-server-protocol/src/protocol/live_thread_projection_tests.rs`
 - `codex-rs/app-server-protocol/src/protocol/thread_history.rs`
 - `codex-rs/app-server-protocol/src/protocol/thread_history_projection.rs`
 - `codex-rs/app-server-protocol/src/protocol/thread_history_projection_tests.rs`
 - `codex-rs/app-server-protocol/src/protocol/thread_history_tests.rs`
+- `codex-rs/app-server-protocol/src/protocol/v1.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/diagnostics.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/diagnostics_tests.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/item.rs`
@@ -169,8 +192,13 @@ mail before the next environment update.
 - `codex-rs/app-server-protocol/src/protocol/v2/tests.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/thread.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs`
+- `codex-rs/app-server-protocol/src/protocol/v2/thread_list.rs`
 - `codex-rs/app-server-protocol/src/protocol/v2/tool_context.rs`
+- `codex-rs/app-server-protocol/src/protocol/v2/turn.rs`
 - `codex-rs/app-server-test-client/src/lib.rs`
+- `codex-rs/app-server-transport/src/transport/mod.rs`
+- `codex-rs/app-server-transport/src/transport/remote_control/segment_tests.rs`
+- `codex-rs/app-server-transport/src/transport/remote_control/tests.rs`
 - `codex-rs/app-server/Cargo.toml`
 - `codex-rs/app-server/README.md`
 - `codex-rs/app-server/src/bespoke_event_handling.rs`
@@ -190,6 +218,7 @@ mail before the next environment update.
 - `codex-rs/app-server/src/request_processors/account_processor.rs`
 - `codex-rs/app-server/src/request_processors/daemon_snapshot.rs`
 - `codex-rs/app-server/src/request_processors/diagnostics.rs`
+- `codex-rs/app-server/src/request_processors/initialize_processor.rs`
 - `codex-rs/app-server/src/request_processors/input_acceptance_processor.rs`
 - `codex-rs/app-server/src/request_processors/persisted_resume_settings.rs`
 - `codex-rs/app-server/src/request_processors/persisted_resume_settings_tests.rs`
@@ -211,6 +240,7 @@ mail before the next environment update.
 - `codex-rs/app-server/src/resources_tests.rs`
 - `codex-rs/app-server/src/restart_recovery.rs`
 - `codex-rs/app-server/src/restart_recovery_tests.rs`
+- `codex-rs/app-server/src/thread_image_references.rs`
 - `codex-rs/app-server/src/thread_observation.rs`
 - `codex-rs/app-server/src/thread_observation/text.rs`
 - `codex-rs/app-server/src/thread_observation/text_tests.rs`
@@ -223,10 +253,12 @@ mail before the next environment update.
 - `codex-rs/app-server/tests/nofile_startup.rs`
 - `codex-rs/app-server/tests/suite/v2/compaction.rs`
 - `codex-rs/app-server/tests/suite/v2/connection_handling_websocket_unix.rs`
+- `codex-rs/app-server/tests/suite/v2/dynamic_tool_audio_tests.rs`
 - `codex-rs/app-server/tests/suite/v2/experimental_api.rs`
 - `codex-rs/app-server/tests/suite/v2/external_agent_config.rs`
 - `codex-rs/app-server/tests/suite/v2/external_auth_ownership_tests.rs`
 - `codex-rs/app-server/tests/suite/v2/file_descriptor_pressure.rs`
+- `codex-rs/app-server/tests/suite/v2/initialize.rs`
 - `codex-rs/app-server/tests/suite/v2/input_acceptance_stop.rs`
 - `codex-rs/app-server/tests/suite/v2/mod.rs`
 - `codex-rs/app-server/tests/suite/v2/projects.rs`
@@ -234,6 +266,7 @@ mail before the next environment update.
 - `codex-rs/app-server/tests/suite/v2/realtime_transcript_tests.rs`
 - `codex-rs/app-server/tests/suite/v2/remote_thread_store.rs`
 - `codex-rs/app-server/tests/suite/v2/restart_recovery_provider.rs`
+- `codex-rs/app-server/tests/suite/v2/review.rs`
 - `codex-rs/app-server/tests/suite/v2/server_diagnostics.rs`
 - `codex-rs/app-server/tests/suite/v2/sqlite_recovery.rs`
 - `codex-rs/app-server/tests/suite/v2/thread_fork.rs`
@@ -245,10 +278,10 @@ mail before the next environment update.
 - `codex-rs/app-server/tests/suite/v2/thread_resume.rs`
 - `codex-rs/app-server/tests/suite/v2/thread_start.rs`
 - `codex-rs/app-server/tests/suite/v2/thread_subscribe.rs`
+- `codex-rs/app-server/tests/suite/v2/thread_timeline.rs`
 - `codex-rs/app-server/tests/suite/v2/tool_context.rs`
 - `codex-rs/app-server/tests/suite/v2/turn_start.rs`
 - `codex-rs/app-server/tests/suite/v2/view_image.rs`
-- `codex-rs/aws-auth/Cargo.toml`
 - `codex-rs/cli/src/main.rs`
 - `codex-rs/cli/tests/app_server_daemon.rs`
 - `codex-rs/cli/tests/app_server_daemon/support.rs`
@@ -261,8 +294,8 @@ mail before the next environment update.
 - `codex-rs/config/src/config_toml.rs`
 - `codex-rs/core-plugins/src/startup_sync.rs`
 - `codex-rs/core-plugins/src/startup_sync_tests.rs`
-- `codex-rs/core/Cargo.toml.license`
 - `codex-rs/core/Cargo.toml`
+- `codex-rs/core/Cargo.toml.license`
 - `codex-rs/core/config.schema.json`
 - `codex-rs/core/src/agent/control.rs`
 - `codex-rs/core/src/agent/control/api.rs`
@@ -276,16 +309,28 @@ mail before the next environment update.
 - `codex-rs/core/src/agent/control/spawn.rs`
 - `codex-rs/core/src/agent/control_tests.rs`
 - `codex-rs/core/src/agent/history.rs`
+- `codex-rs/core/src/agent/registry.rs`
 - `codex-rs/core/src/agent_communication.rs`
 - `codex-rs/core/src/client.rs`
 - `codex-rs/core/src/client_tests.rs`
 - `codex-rs/core/src/codex_delegate.rs`
 - `codex-rs/core/src/codex_delegate_tests.rs`
 - `codex-rs/core/src/codex_thread.rs`
+- `codex-rs/core/src/compact.rs`
+- `codex-rs/core/src/compact_audio.rs`
+- `codex-rs/core/src/compact_audio_tests.rs`
+- `codex-rs/core/src/compact_remote_v2.rs`
+- `codex-rs/core/src/compact_remote_v2_attempt.rs`
+- `codex-rs/core/src/compact_remote_v2_media.rs`
 - `codex-rs/core/src/config/mod.rs`
+- `codex-rs/core/src/context/dictation_guidance.rs`
 - `codex-rs/core/src/context/file_reference_instructions.rs`
 - `codex-rs/core/src/context/file_reference_instructions_tests.rs`
 - `codex-rs/core/src/context/mod.rs`
+- `codex-rs/core/src/context_manager/history.rs`
+- `codex-rs/core/src/context_manager/history_rejected_audio.rs`
+- `codex-rs/core/src/context_manager/normalize.rs`
+- `codex-rs/core/src/dictation.rs`
 - `codex-rs/core/src/guardian/input_budget_tests.rs`
 - `codex-rs/core/src/guardian/review_session.rs`
 - `codex-rs/core/src/image_preparation.rs`
@@ -296,6 +341,7 @@ mail before the next environment update.
 - `codex-rs/core/src/realtime_conversation_tests.rs`
 - `codex-rs/core/src/realtime_history.rs`
 - `codex-rs/core/src/realtime_history_tests.rs`
+- `codex-rs/core/src/session/audio_transcript_capture.rs`
 - `codex-rs/core/src/session/environment_attach.rs`
 - `codex-rs/core/src/session/extension_interruption_tests.rs`
 - `codex-rs/core/src/session/handlers.rs`
@@ -324,6 +370,7 @@ mail before the next environment update.
 - `codex-rs/core/src/session/turn_context/prediction_source_tests.rs`
 - `codex-rs/core/src/session/turn_input.rs`
 - `codex-rs/core/src/session/turn_input_tests.rs`
+- `codex-rs/core/src/session/turn_recording.rs`
 - `codex-rs/core/src/session/turn_start_mcp_tests.rs`
 - `codex-rs/core/src/session/turn_suspension.rs`
 - `codex-rs/core/src/session/worker_stop.rs`
@@ -334,6 +381,7 @@ mail before the next environment update.
 - `codex-rs/core/src/tasks/mod.rs`
 - `codex-rs/core/src/tasks/mod_tests.rs`
 - `codex-rs/core/src/thread_manager.rs`
+- `codex-rs/core/src/thread_manager/shutdown.rs`
 - `codex-rs/core/src/thread_manager_tests.rs`
 - `codex-rs/core/src/thread_rollout_truncation_tests.rs`
 - `codex-rs/core/src/tools/handlers/view_image.rs`
@@ -350,16 +398,17 @@ mail before the next environment update.
 - `codex-rs/core/tests/suite/agent_eviction_tests.rs`
 - `codex-rs/core/tests/suite/agent_execution.rs`
 - `codex-rs/core/tests/suite/agent_mailbox.rs`
+- `codex-rs/core/tests/suite/client.rs`
+- `codex-rs/core/tests/suite/guardian_history.rs`
 - `codex-rs/core/tests/suite/host_turn_admission.rs`
 - `codex-rs/core/tests/suite/input_acceptance.rs`
 - `codex-rs/core/tests/suite/mod.rs`
-- `codex-rs/core/tests/suite/pending_input_persistence.rs`
 - `codex-rs/core/tests/suite/model_switching.rs`
+- `codex-rs/core/tests/suite/pending_input_persistence.rs`
 - `codex-rs/core/tests/suite/realtime_conversation.rs`
 - `codex-rs/core/tests/suite/reasoning_effort_override.rs`
 - `codex-rs/core/tests/suite/remote_models.rs`
 - `codex-rs/core/tests/suite/resume_warning.rs`
-- `codex-rs/core/tests/suite/sqlite_state.rs`
 - `codex-rs/core/tests/suite/snapshots/all__suite__executor_discovery_v2__v2_discovery_invalidation.snap`
 - `codex-rs/core/tests/suite/snapshots/all__suite__executor_discovery_v2__v2_discovery_readiness.snap`
 - `codex-rs/core/tests/suite/snapshots/all__suite__executor_discovery_v2__v2_discovery_readiness_failure.snap`
@@ -370,6 +419,7 @@ mail before the next environment update.
 - `codex-rs/core/tests/suite/snapshots/all__suite__scenarios__injected_agent_mail__injected_agent_message_interrupting_sampling_survives_mid_turn_compaction.snap`
 - `codex-rs/core/tests/suite/snapshots/all__suite__scenarios__mxc__preferred_mxc_permissions.snap`
 - `codex-rs/core/tests/suite/snapshots/all__suite__scenarios__shared_instructions__shared_instructions_update_running_descendants.snap`
+- `codex-rs/core/tests/suite/sqlite_state.rs`
 - `codex-rs/core/tests/suite/turn_input_submission.rs`
 - `codex-rs/core/tests/suite/view_image.rs`
 - `codex-rs/diagnostics/src/lib.rs`
@@ -379,6 +429,7 @@ mail before the next environment update.
 - `codex-rs/exec/src/lib.rs`
 - `codex-rs/ext/guardian-v2/src/async_scorer/startup.rs`
 - `codex-rs/ext/guardian-v3/src/evidence.rs`
+- `codex-rs/ext/queue/src/service.rs`
 - `codex-rs/ext/queue/tests/queue_service.rs`
 - `codex-rs/external-agent-migration/src/sessions/append.rs`
 - `codex-rs/external-agent-migration/src/sessions/export.rs`
@@ -402,11 +453,13 @@ mail before the next environment update.
 - `codex-rs/protocol/src/legacy_events.rs`
 - `codex-rs/protocol/src/protocol.rs`
 - `codex-rs/protocol/src/turn_input.rs`
+- `codex-rs/protocol/src/user_input.rs`
 - `codex-rs/rollout/src/compression_tests.rs`
 - `codex-rs/rollout/src/lib.rs`
 - `codex-rs/rollout/src/list.rs`
 - `codex-rs/rollout/src/metadata.rs`
 - `codex-rs/rollout/src/persistence_metrics.rs`
+- `codex-rs/rollout/src/persistence_metrics_tests.rs`
 - `codex-rs/rollout/src/policy.rs`
 - `codex-rs/rollout/src/recorder.rs`
 - `codex-rs/rollout/src/recorder_tests.rs`
@@ -432,12 +485,14 @@ mail before the next environment update.
 - `codex-rs/thread-store/src/in_memory.rs`
 - `codex-rs/thread-store/src/lib.rs`
 - `codex-rs/thread-store/src/live_thread.rs`
+- `codex-rs/thread-store/src/local/helpers.rs`
 - `codex-rs/thread-store/src/local/item_lifecycle_tests.rs`
 - `codex-rs/thread-store/src/local/legacy_history_materialization.rs`
 - `codex-rs/thread-store/src/local/live_writer.rs`
 - `codex-rs/thread-store/src/local/mid_turn_fork.rs`
 - `codex-rs/thread-store/src/local/mid_turn_fork_tests.rs`
 - `codex-rs/thread-store/src/local/mod.rs`
+- `codex-rs/thread-store/src/local/model_context_tests.rs`
 - `codex-rs/thread-store/src/local/observation_lineage_tests.rs`
 - `codex-rs/thread-store/src/local/paginated_fork.rs`
 - `codex-rs/thread-store/src/local/pending_thread_metadata_tests.rs`
@@ -446,6 +501,7 @@ mail before the next environment update.
 - `codex-rs/thread-store/src/local/rollout_lineage.rs`
 - `codex-rs/thread-store/src/local/rollout_lineage/walk.rs`
 - `codex-rs/thread-store/src/local/rollout_migration/canonicalizer.rs`
+- `codex-rs/thread-store/src/local/rollout_migration/legacy_event.rs`
 - `codex-rs/thread-store/src/local/rollout_migration/rollback_plan.rs`
 - `codex-rs/thread-store/src/local/rollout_migration/rollback_replay.rs`
 - `codex-rs/thread-store/src/local/rollout_migration/startup_tests.rs`
@@ -455,6 +511,7 @@ mail before the next environment update.
 - `codex-rs/thread-store/src/local/thread_history/read_tests.rs`
 - `codex-rs/thread-store/src/local/thread_history/realtime_stream.rs`
 - `codex-rs/thread-store/src/local/thread_history/segment_paging.rs`
+- `codex-rs/thread-store/src/local/thread_history/turn_lookup.rs`
 - `codex-rs/thread-store/src/local/thread_history/turn_sources.rs`
 - `codex-rs/thread-store/src/local/thread_history_materialization.rs`
 - `codex-rs/thread-store/src/local/thread_history_materialization_pipeline.rs`
@@ -467,34 +524,55 @@ mail before the next environment update.
 - `codex-rs/tui/src/app/agent_center_tests.rs`
 - `codex-rs/tui/src/app/agent_picker.rs`
 - `codex-rs/tui/src/app/agents_overview_discovery.rs`
-- `codex-rs/tui/src/app/backend_threads.rs`
-- `codex-rs/tui/src/app/realtime_delivery.rs`
+- `codex-rs/tui/src/app/agents_overview_tests.rs`
+- `codex-rs/tui/src/app/history_completion_tests.rs`
+- `codex-rs/tui/src/app/history_pagination_tests.rs`
 - `codex-rs/tui/src/app/sidebar_files_tests.rs`
+- `codex-rs/tui/src/app/tests.rs`
+- `codex-rs/tui/src/app/tests/active_reconnect_tests.rs`
+- `codex-rs/tui/src/app/tests/backend_ownership_tests.rs`
+- `codex-rs/tui/src/app/tests/buffered_replay.rs`
+- `codex-rs/tui/src/app/tests/history_hydration_tests.rs`
+- `codex-rs/tui/src/app/tests/pagination_completion_tests.rs`
 - `codex-rs/tui/src/app/tests/realtime_requests.rs`
+- `codex-rs/tui/src/app/tests/realtime_start.rs`
 - `codex-rs/tui/src/app/tests/session_lifecycle_requests.rs`
+- `codex-rs/tui/src/app/tests/turn_submission.rs`
+- `codex-rs/tui/src/app/thread_events.rs`
+- `codex-rs/tui/src/app/thread_title_tests.rs`
+- `codex-rs/tui/src/app/transcript_export_tests.rs`
+- `codex-rs/tui/src/app_backtrack.rs`
+- `codex-rs/tui/src/app_server_session.rs`
 - `codex-rs/tui/src/app_server_session/realtime.rs`
 - `codex-rs/tui/src/app_server_session/side_chat_history.rs`
 - `codex-rs/tui/src/bottom_pane/AGENTS.md`
 - `codex-rs/tui/src/bottom_pane/CLAUDE.md`
-- `codex-rs/tui/src/chatwidget.rs`
-- `codex-rs/tui/src/chatwidget/protocol.rs`
-- `codex-rs/tui/src/chatwidget/realtime.rs`
-- `codex-rs/tui/src/chatwidget/realtime/recording_controls_tests.rs`
-- `codex-rs/tui/src/chatwidget/realtime/transcript_replay.rs`
-- `codex-rs/tui/src/chatwidget/realtime_tests/caption_replay.rs`
-- `codex-rs/tui/src/chatwidget/realtime_tests/handoffs.rs`
+- `codex-rs/tui/src/chatwidget/realtime/session_metrics_tests.rs`
+- `codex-rs/tui/src/chatwidget/realtime_tests.rs`
 - `codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs`
-- `codex-rs/tui/src/chatwidget/realtime_tests/transcripts.rs`
 - `codex-rs/tui/src/chatwidget/replay.rs`
+- `codex-rs/tui/src/chatwidget/tests/app_server.rs`
+- `codex-rs/tui/src/chatwidget/tests/composer_submission.rs`
 - `codex-rs/tui/src/chatwidget/tests/helpers.rs`
+- `codex-rs/tui/src/chatwidget/tests/history_replay.rs`
+- `codex-rs/tui/src/chatwidget/tests/questions_tests.rs`
+- `codex-rs/tui/src/chatwidget/tests/review_mode.rs`
 - `codex-rs/tui/src/dynamic_tools.rs`
 - `codex-rs/tui/src/lib.rs`
 - `codex-rs/tui/src/named_session_lookup.rs`
 - `codex-rs/tui/src/resume_picker.rs`
 - `codex-rs/tui/src/resume_picker_transcript_preview_tests.rs`
 - `codex-rs/tui/src/task_mentions.rs`
+- `codex-rs/tui/src/thread_transcript.rs`
 - `codex-rs/tui/src/thread_transcript/other_items.rs`
 - `codex-rs/tui/src/thread_transcript/other_items_tests.rs`
+- `codex-rs/tui/tests/suite/daemon_compatibility.rs`
+- `codex-rs/user-input/src/local_media.rs`
+- `codex-rs/user-input/src/local_media_tests.rs`
+- `codex-rs/user-input/src/message_tests.rs`
+- `codex-rs/user-input/src/resolved_user_input.rs`
+- `codex-rs/user-input/src/resolved_user_input_tests.rs`
+- `codex-rs/utils/audio/src/lib.rs`
 - `codex-rs/utils/pty/src/lib.rs`
 - `codex-rs/utils/pty/src/pipe.rs`
 - `codex-rs/utils/pty/src/process.rs`

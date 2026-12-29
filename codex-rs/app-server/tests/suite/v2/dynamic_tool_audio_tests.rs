@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Local audio and tool speech must reach the first review through ordinary thread history.
 #![cfg(test)]
 

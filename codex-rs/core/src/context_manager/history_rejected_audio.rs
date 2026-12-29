@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Non-mutating request projection for uploaded audio rejected by Responses.
 //! Provider errors are attributed only against the immutable submitted request.
 
