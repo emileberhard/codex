@@ -1223,7 +1223,9 @@ pub(crate) async fn apply_bespoke_event_handling(
             )
             .await;
         }
-        msg @ (EventMsg::PatchApplyUpdated(_) | EventMsg::TerminalInteraction(_)) => {
+        msg @ (EventMsg::ItemDiscarded { .. }
+        | EventMsg::PatchApplyUpdated(_)
+        | EventMsg::TerminalInteraction(_)) => {
             let notification = item_event_to_server_notification(
                 msg,
                 &conversation_id.to_string(),

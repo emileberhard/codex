@@ -83,6 +83,13 @@ and the latest 20,000 characters of command output.
 Replay is best effort. If a command is still running after its turn ends, you may
 receive output or `item/completed` for it without seeing `item/started` first.
 
+When a model response is abandoned mid-item, app-server sends `item/discarded`
+with `{threadId, turnId, itemId}`. Remove the matching unfinished item and its
+buffered deltas. A new `item/started` can reuse the ID. The discard leaves
+completed items and the turn intact. Subsequent `thread/subscribe` checkpoints
+and live replay omit the discarded prefix. Interrupting the turn retains the
+existing Stop behavior.
+
 # Thread memory summary (experimental)
 
 `thread/memory/read` takes `{threadId}` for a loaded thread and returns

@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use crate::protocol::common::ServerNotification;
 use crate::protocol::item_builders::build_command_execution_begin_item;
 use crate::protocol::item_builders::build_command_execution_end_item;
@@ -11,6 +12,7 @@ use crate::protocol::v2::DynamicToolCallOutputContentItem;
 use crate::protocol::v2::DynamicToolCallStatus;
 use crate::protocol::v2::FileChangePatchUpdatedNotification;
 use crate::protocol::v2::ItemCompletedNotification;
+use crate::protocol::v2::ItemDiscardedNotification;
 use crate::protocol::v2::ItemStartedNotification;
 use crate::protocol::v2::McpToolCallProgressNotification;
 use crate::protocol::v2::PlanDeltaNotification;
@@ -409,6 +411,13 @@ pub fn item_event_to_server_notification(
                 turn_id,
                 item_id: event.item_id,
                 summary_index: event.summary_index,
+            })
+        }
+        EventMsg::ItemDiscarded { item_id } => {
+            ServerNotification::ItemDiscarded(ItemDiscardedNotification {
+                thread_id,
+                turn_id,
+                item_id,
             })
         }
         EventMsg::ItemStarted(item_started_event) => {

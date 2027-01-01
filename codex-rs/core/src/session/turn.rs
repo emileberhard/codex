@@ -2812,6 +2812,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         | EventMsg::McpToolCallEnd(_)
         | EventMsg::ElicitationAbandoned(_)
         | EventMsg::NetworkApprovalResolved { .. }
+        | EventMsg::ItemDiscarded { .. }
         | EventMsg::PermissionReplyError { .. }
         | EventMsg::WebSearchBegin(_)
         | EventMsg::WebSearchEnd(_)
@@ -4161,6 +4162,23 @@ async fn try_run_sampling_request(
     .await;
     if let Some(state) = plan_mode_state {
         *unfinished_plan_id = state.plan_item_state.unfinished_id();
+    }
+
+    if let Some(ActiveItem::Streaming(item)) = active_item
+        && !cancellation_token.is_cancelled()
+        && !tool_cancellation.is_cancelled()
+    {
+        for item_id in std::iter::once(item.id()).chain(unfinished_plan_id.iter().cloned()) {
+            if turn_context
+                .turn_timing_state
+                .take_item_started(&item_id)
+                .await
+                .is_some()
+            {
+                sess.send_event(&turn_context, EventMsg::ItemDiscarded { item_id })
+                    .await;
+            }
+        }
     }
 
     if !in_flight.is_empty() || !completed_tools.is_empty() {

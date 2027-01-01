@@ -99,6 +99,14 @@ impl LiveThreadProjection {
                     /*completed*/ false,
                 );
             }
+            ServerNotification::ItemDiscarded(notification) => {
+                if let Some(turn) = self.current_turn.as_mut()
+                    && turn.event_turn_id == notification.turn_id
+                {
+                    turn.item_index
+                        .remove(&mut turn.turn.items, &notification.item_id);
+                }
+            }
             ServerNotification::ItemCompleted(notification) => {
                 self.upsert_item(
                     &notification.turn_id,

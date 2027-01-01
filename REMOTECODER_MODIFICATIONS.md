@@ -119,6 +119,7 @@ mail before the next environment update.
 - `codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.v2.schemas.json`
 - `codex-rs/app-server-protocol/schema/json/v1/InitializeResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ItemCompletedNotification.json`
+- `codex-rs/app-server-protocol/schema/json/v2/ItemDiscardedNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ItemStartedNotification.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ReviewStartResponse.json`
 - `codex-rs/app-server-protocol/schema/json/v2/ThreadCompactStartIfIdleParams.json`
@@ -148,12 +149,15 @@ mail before the next environment update.
 - `codex-rs/app-server-protocol/schema/precomputed/app-server-exports-stable.json.zst.license`
 - `codex-rs/app-server-protocol/schema/typescript/ClientRequest.ts`
 - `codex-rs/app-server-protocol/schema/typescript/InitializeResponse.ts`
+- `codex-rs/app-server-protocol/schema/typescript/ServerNotification.ts`
+- `codex-rs/app-server-protocol/schema/typescript/ServerNotificationEnvelope.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/DaemonToolContext.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/DictationAudio.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/DictationDelivery.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/DictationDeliveryMode.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/InputAcceptanceFact.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ItemCompletedNotification.ts`
+- `codex-rs/app-server-protocol/schema/typescript/v2/ItemDiscardedNotification.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/ItemStartedNotification.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/LinuxProcessBirth.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/LocalProcessIdentity.ts`
@@ -176,6 +180,7 @@ mail before the next environment update.
 - `codex-rs/app-server-protocol/schema/typescript/v2/UserInput.ts`
 - `codex-rs/app-server-protocol/schema/typescript/v2/index.ts`
 - `codex-rs/app-server-protocol/src/protocol/common.rs`
+- `codex-rs/app-server-protocol/src/protocol/event_mapping.rs`
 - `codex-rs/app-server-protocol/src/protocol/legacy_thread_history_projection.rs`
 - `codex-rs/app-server-protocol/src/protocol/live_thread_projection.rs`
 - `codex-rs/app-server-protocol/src/protocol/live_thread_projection_tests.rs`
@@ -213,6 +218,7 @@ mail before the next environment update.
 - `codex-rs/app-server/src/message_processor.rs`
 - `codex-rs/app-server/src/message_processor_tracing_tests.rs`
 - `codex-rs/app-server/src/message_processor_workspace_routing_tests.rs`
+- `codex-rs/app-server/src/notification_media.rs`
 - `codex-rs/app-server/src/outgoing_message.rs`
 - `codex-rs/app-server/src/request_processors.rs`
 - `codex-rs/app-server/src/request_processors/account_processor.rs`
@@ -454,6 +460,7 @@ mail before the next environment update.
 - `codex-rs/protocol/src/protocol.rs`
 - `codex-rs/protocol/src/turn_input.rs`
 - `codex-rs/protocol/src/user_input.rs`
+- `codex-rs/rollout-trace/src/protocol_event.rs`
 - `codex-rs/rollout/src/compression_tests.rs`
 - `codex-rs/rollout/src/lib.rs`
 - `codex-rs/rollout/src/list.rs`
@@ -525,6 +532,7 @@ mail before the next environment update.
 - `codex-rs/tui/src/app/agent_picker.rs`
 - `codex-rs/tui/src/app/agents_overview_discovery.rs`
 - `codex-rs/tui/src/app/agents_overview_tests.rs`
+- `codex-rs/tui/src/app/app_server_event_targets.rs`
 - `codex-rs/tui/src/app/history_completion_tests.rs`
 - `codex-rs/tui/src/app/history_pagination_tests.rs`
 - `codex-rs/tui/src/app/sidebar_files_tests.rs`
@@ -547,6 +555,7 @@ mail before the next environment update.
 - `codex-rs/tui/src/app_server_session/side_chat_history.rs`
 - `codex-rs/tui/src/bottom_pane/AGENTS.md`
 - `codex-rs/tui/src/bottom_pane/CLAUDE.md`
+- `codex-rs/tui/src/chatwidget/protocol.rs`
 - `codex-rs/tui/src/chatwidget/realtime/session_metrics_tests.rs`
 - `codex-rs/tui/src/chatwidget/realtime_tests.rs`
 - `codex-rs/tui/src/chatwidget/realtime_tests/lifecycle.rs`
@@ -585,6 +594,7 @@ mail before the next environment update.
 - `scripts/codex_package/test_cargo.py`
 - `scripts/codex_package/test_cli.py`
 - `scripts/codex_package/test_layout.py`
+- `sdk/python/src/openai_codex/generated/notification_registry.py`
 - `sdk/python/src/openai_codex/generated/v2_all.py`
 
 ## Late user final after a realtime handoff

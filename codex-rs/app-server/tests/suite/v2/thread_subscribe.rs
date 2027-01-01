@@ -3,6 +3,7 @@ use super::connection_handling_websocket::WsClient;
 use super::connection_handling_websocket::connect_websocket;
 use super::connection_handling_websocket::create_config_toml;
 use super::connection_handling_websocket::read_jsonrpc_message;
+use super::connection_handling_websocket::read_notification_for_method;
 use super::connection_handling_websocket::read_response_for_id;
 use super::connection_handling_websocket::send_request;
 use super::connection_handling_websocket::spawn_websocket_server;
@@ -75,6 +76,115 @@ enum CompletionRelativeToSubscribe {
     After,
     Before,
     NextTurnBefore,
+}
+
+#[tokio::test]
+async fn steer_discards_streaming_message_before_replacement() -> Result<()> {
+    let (_hold_first, first_gate) = oneshot::channel();
+    let (finish, second_gate) = oneshot::channel();
+    let stream = |id, gate| {
+        let response_id = format!("response-{id}");
+        vec![
+            StreamingSseChunk {
+                gate: None,
+                body: responses::sse(vec![
+                    responses::ev_response_created(&response_id),
+                    responses::ev_message_item_added(id, ""),
+                    responses::ev_output_text_delta("prefix"),
+                ]),
+            },
+            StreamingSseChunk {
+                gate: Some(gate),
+                body: responses::sse(vec![
+                    responses::ev_assistant_message(id, "prefix"),
+                    responses::ev_completed(&response_id),
+                ]),
+            },
+        ]
+    };
+    let (server, _) = start_streaming_sse_server(vec![
+        stream("original", first_gate),
+        stream("replacement", second_gate),
+    ])
+    .await;
+    let home = TempDir::new()?;
+    create_config_toml(home.path(), server.uri(), "never")?;
+    let (_process, address) = spawn_websocket_server(home.path()).await?;
+    let mut client = connect_websocket(address).await?;
+    let mut observer = connect_websocket(address).await?;
+    initialize(&mut client).await?;
+    initialize(&mut observer).await?;
+    let thread_id = start(&mut client, /*ephemeral*/ false).await?.thread.id;
+    send_request(
+        &mut client,
+        "turn/start",
+        /*id*/ 3,
+        Some(json!({"threadId":thread_id,"input":[{"type":"text","text":"first"}]})),
+    )
+    .await?;
+    let turn_id = read_response_for_id(&mut client, /*id*/ 3).await?.result["turn"]["id"].clone();
+    let delta = read_notification_for_method(&mut client, "item/agentMessage/delta").await?;
+    assert_eq!(
+        delta.params.context("original delta")?["itemId"],
+        "original"
+    );
+
+    let subscribe = async |observer: &mut WsClient, id| -> Result<_> {
+        send_request(
+            observer,
+            "thread/subscribe",
+            id,
+            Some(json!({"threadId":thread_id})),
+        )
+        .await?;
+        let response = serde_json::from_value(read_response_for_id(observer, id).await?.result)?;
+        let ThreadSubscribeResponse::Subscribed { checkpoint, .. } = response else {
+            bail!("running thread was not subscribed")
+        };
+        Ok(checkpoint.live_items)
+    };
+    let before = subscribe(&mut observer, /*id*/ 4).await?;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].item.id(), "original");
+    send_request(
+        &mut client,
+        "turn/steer",
+        /*id*/ 5,
+        Some(json!({
+            "threadId": thread_id,
+            "expectedTurnId": turn_id,
+            "input": [{"type":"text","text":"second"}]
+        })),
+    )
+    .await?;
+    read_response_for_id(&mut client, /*id*/ 5).await?;
+    let mut discarded = Vec::new();
+    loop {
+        if let JSONRPCMessage::Notification(note) = read_jsonrpc_message(&mut observer).await? {
+            let params = note.params.context("notification params")?;
+            match note.method.as_str() {
+                "item/discarded" => discarded.push(params),
+                "item/completed" if params["item"]["id"] == "original" => {
+                    bail!("discarded message completed")
+                }
+                "item/agentMessage/delta" if params["itemId"] == "replacement" => break,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        discarded,
+        vec![json!({"threadId":thread_id,"turnId":turn_id,"itemId":"original"})]
+    );
+    let after = subscribe(&mut observer, /*id*/ 6).await?;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].item.id(), "replacement");
+    finish
+        .send(())
+        .map_err(|_| anyhow::anyhow!("replacement closed"))?;
+    read_notification_for_method(&mut client, "turn/completed").await?;
+    server.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test]

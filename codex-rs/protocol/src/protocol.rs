@@ -1886,6 +1886,12 @@ pub enum EventMsg {
     PrivateSessionEvent(PrivateSessionEvent),
 
     ItemStarted(ItemStartedEvent),
+    #[serde(skip)]
+    #[schemars(skip)]
+    #[ts(skip)]
+    ItemDiscarded {
+        item_id: String,
+    },
     ItemCompleted(ItemCompletedEvent),
     HookStarted(HookStartedEvent),
     HookCompleted(HookCompletedEvent),

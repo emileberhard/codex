@@ -288,6 +288,7 @@ export type { InAppBrowserRequirements } from "./InAppBrowserRequirements";
 export type { InputAcceptanceFact } from "./InputAcceptanceFact";
 export type { InstalledApp } from "./InstalledApp";
 export type { ItemCompletedNotification } from "./ItemCompletedNotification";
+export type { ItemDiscardedNotification } from "./ItemDiscardedNotification";
 export type { ItemGuardianApprovalReviewCompletedNotification } from "./ItemGuardianApprovalReviewCompletedNotification";
 export type { ItemGuardianApprovalReviewStartedNotification } from "./ItemGuardianApprovalReviewStartedNotification";
 export type { ItemStartedNotification } from "./ItemStartedNotification";

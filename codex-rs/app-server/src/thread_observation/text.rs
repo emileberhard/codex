@@ -89,7 +89,6 @@ impl ObservationItems {
                 }
             }
             EventMsg::ItemCompleted(end) => {
-                let key = (end.turn_id.clone(), end.item.id());
                 if self.ephemeral {
                     self.retain(
                         end.turn_id.clone(),
@@ -98,10 +97,11 @@ impl ObservationItems {
                         Some(end.completed_at_ms),
                         true,
                     );
-                } else if let Some(item) = self.items.remove(&key) {
-                    self.bytes -= item.bytes;
+                } else {
+                    self.remove(&end.turn_id, end.item.id());
                 }
             }
+            EventMsg::ItemDiscarded { item_id } => self.remove(turn_id, item_id.clone()),
             EventMsg::AgentMessageContentDelta(delta) => self.append(
                 &delta.turn_id,
                 &delta.item_id,
@@ -175,6 +175,12 @@ impl ObservationItems {
                 item.completed_at_ms,
                 complete,
             );
+        }
+    }
+
+    fn remove(&mut self, turn_id: &str, item_id: String) {
+        if let Some(item) = self.items.remove(&(turn_id.to_owned(), item_id)) {
+            self.bytes -= item.bytes;
         }
     }
 

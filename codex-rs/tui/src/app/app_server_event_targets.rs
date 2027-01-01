@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 //! Thread targeting helpers for app-server requests and notifications.
 
 use codex_app_server_protocol::ServerNotification;
@@ -96,6 +97,7 @@ pub(super) fn server_notification_thread_target(
         ServerNotification::StrictReviewRequired(notification) => {
             Some(notification.thread_id.as_str())
         }
+        ServerNotification::ItemDiscarded(notification) => Some(notification.thread_id.as_str()),
         ServerNotification::ItemCompleted(notification) => Some(notification.thread_id.as_str()),
         ServerNotification::RawResponseItemCompleted(notification) => {
             Some(notification.thread_id.as_str())

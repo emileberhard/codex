@@ -1,3 +1,4 @@
+// Modified by Emil Eberhard for RemoteCoder; see REMOTECODER_MODIFICATIONS.md.
 use codex_app_server_protocol::DynamicToolCallOutputContentItem;
 use codex_app_server_protocol::GeneratedImageRef;
 use codex_app_server_protocol::ServerNotification;
@@ -89,6 +90,7 @@ pub(crate) fn without_notification_media(notification: ServerNotification) -> Se
         | ServerNotification::ItemGuardianApprovalReviewStarted(_)
         | ServerNotification::ItemGuardianApprovalReviewCompleted(_)
         | ServerNotification::StrictReviewRequired(_)
+        | ServerNotification::ItemDiscarded(_)
         | ServerNotification::RawResponseCompleted(_)
         | ServerNotification::AgentMessageDelta(_)
         | ServerNotification::PlanDelta(_)

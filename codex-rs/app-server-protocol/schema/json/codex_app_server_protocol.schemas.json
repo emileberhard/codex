@@ -5587,6 +5587,26 @@
           "properties": {
             "method": {
               "enum": [
+                "item/discarded"
+              ],
+              "title": "Item/discardedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/v2/ItemDiscardedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Item/discardedNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
                 "item/completed"
               ],
               "title": "Item/completedNotificationMethod",
@@ -15584,6 +15604,27 @@
           "turnId"
         ],
         "title": "ItemCompletedNotification",
+        "type": "object"
+      },
+      "ItemDiscardedNotification": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "itemId": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemId",
+          "threadId",
+          "turnId"
+        ],
+        "title": "ItemDiscardedNotification",
         "type": "object"
       },
       "ItemGuardianApprovalReviewCompletedNotification": {

@@ -1564,6 +1564,15 @@ pub struct ItemGuardianApprovalReviewCompletedNotification {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+pub struct ItemDiscardedNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub item_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ItemCompletedNotification {
     /// Stable first-projection source order; old recordings use their completion position.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -233,6 +233,7 @@ fn persisted_event_msg(
         | EventMsg::ElicitationRequest(_)
         | EventMsg::ElicitationAbandoned(_)
         | EventMsg::NetworkApprovalResolved { .. }
+        | EventMsg::ItemDiscarded { .. }
         | EventMsg::PermissionReplyError { .. }
         | EventMsg::ApplyPatchApprovalRequest(_)
         | EventMsg::StreamError(_)
